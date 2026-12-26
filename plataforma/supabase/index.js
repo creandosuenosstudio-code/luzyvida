@@ -173,12 +173,13 @@ CREATE TABLE IF NOT EXISTS lyv.fin_mov(id BIGSERIAL PRIMARY KEY, date TEXT NOT N
 ALTER TABLE lyv.members ADD COLUMN IF NOT EXISTS avatar TEXT DEFAULT ''; ALTER TABLE lyv.posts ADD COLUMN IF NOT EXISTS img TEXT DEFAULT '';
 ALTER TABLE lyv.members ADD COLUMN IF NOT EXISTS city TEXT DEFAULT '', ADD COLUMN IF NOT EXISTS region TEXT DEFAULT '', ADD COLUMN IF NOT EXISTS country TEXT DEFAULT '';
 CREATE TABLE IF NOT EXISTS lyv.tests(id BIGSERIAL PRIMARY KEY, member BIGINT REFERENCES lyv.members(id) ON DELETE CASCADE, at BIGINT, s0 INT, s1 INT, s2 INT, s3 INT, s4 INT);
+CREATE TABLE IF NOT EXISTS lyv.contacts(id BIGSERIAL PRIMARY KEY, member BIGINT REFERENCES lyv.members(id) ON DELETE CASCADE, kind TEXT, org TEXT, city TEXT, date TEXT, phone TEXT, body TEXT, status TEXT DEFAULT 'nueva', at BIGINT);
 ALTER TABLE lyv.members ADD COLUMN IF NOT EXISTS num INT; CREATE UNIQUE INDEX IF NOT EXISTS members_num ON lyv.members(num);
 UPDATE lyv.members m SET num=x.n+(SELECT coalesce(max(num),0) FROM lyv.members) FROM (SELECT id,row_number() OVER (ORDER BY verified,id) n FROM lyv.members WHERE verified IS NOT NULL AND num IS NULL) x WHERE m.id=x.id;`;
 let SECRET = '';
 async function init() {
   if (SECRET) return;
-  if (!(await sql.unsafe("SELECT 1 FROM information_schema.columns WHERE table_schema='lyv' AND table_name='members' AND column_name='num'")).length || !await get('secret')) await sql.begin(async t => {
+  if (!(await sql.unsafe("SELECT 1 FROM information_schema.columns WHERE table_schema='lyv' AND table_name='contacts' AND column_name='id'")).length || !await get('secret')) await sql.begin(async t => {
     await t.unsafe('SELECT pg_advisory_xact_lock(7312026)'); await t.unsafe(SCHEMA);
     if ((await t.unsafe("SELECT 1 FROM lyv.settings WHERE k='secret'")).length) return;
     for (const [k, v] of Object.entries({ whatsapp: 'https://chat.whatsapp.com/JrhT009rrjaJWRWdSAFcEL', video: 'https://vimeo.com/1220939175', review: '1', daily: '200', mailName: 'Luz y Vida Music', mailFrom: 'hola@luzyvidamusic.com', secret: crypto.randomBytes(32).toString('hex') })) await t.unsafe('INSERT INTO lyv.settings VALUES($1,$2)', [k, v]);
@@ -294,13 +295,14 @@ const postOut = (p, me) => ({ id: p.id, kind: p.kind, body: p.body, at: p.at, st
 const POSTQ = `SELECT p.*,m.name,m.role,m.avatar,m.num,m.city,m.country,(SELECT count(*) FROM reacts WHERE post=p.id) r,(SELECT count(*) FROM comments WHERE post=p.id AND status='ok') c,(SELECT 1 FROM reacts WHERE post=p.id AND member=?) me FROM posts p JOIN members m ON m.id=p.member `;
 const seePost = async (id, me) => { const p = await one('SELECT * FROM posts WHERE id=?', +id || 0); if (!p || (p.status !== 'ok' && me.role !== 'admin')) throw new Bad('Esa publicación ya no está.', 404); return p; };
 const testOut = t => ({ at: t.at, s: [t.s0, t.s1, t.s2, t.s3, t.s4] });
+const INVITA = { iglesia: 'Visita a una iglesia', evento: 'Concierto o evento', entrevista: 'Entrevista o colaboración', otro: 'Otro mensaje' };
 const giftOut = g => ({ id: g.id, title: g.title, body: g.body, url: g.url, has: !!g.url });
 const MEMBER = {
   async boot(b, x) {
     const me = x.me; return { me: { name: me.name, email: me.email, role: me.role, mail: !!me.mail, avatar: imgUrl(me.avatar), city: me.city, region: me.region, country: me.country, num: me.num }, total: (await one('SELECT coalesce(max(num),0) n FROM members')).n, tests: (await all('SELECT * FROM tests WHERE member=? ORDER BY id DESC LIMIT 2', me.id)).map(testOut), whatsapp: await get('whatsapp'), video: await get('video'), review: await get('review') === '1',
       lessons: await all('SELECT * FROM lessons ORDER BY pos,id'), done: (await all('SELECT lesson FROM progress WHERE member=?', me.id)).map(r => r.lesson), gifts: (await all('SELECT * FROM gifts ORDER BY pos,id')).map(giftOut),
       media: await all('SELECT * FROM media ORDER BY pos,id DESC'), events: await all('SELECT * FROM events WHERE date>=? ORDER BY date,time', me.role === 'admin' ? '0' : today()), today: today(), members: (await one('SELECT count(*) n FROM members WHERE verified IS NOT NULL')).n,
-      todo: me.role === 'admin' ? await modCount() : 0 };
+      todo: me.role === 'admin' ? await modCount() : 0, inv: me.role === 'admin' ? await invCount() : 0 };
   },
   async done(b, x) { if (!await one('SELECT 1 x FROM lessons WHERE id=?', +b.id || 0)) throw new Bad('Esa lección ya no está.', 404); b.on ? await run('INSERT INTO progress VALUES(?,?,?) ON CONFLICT DO NOTHING', x.me.id, +b.id, now()) : await run('DELETE FROM progress WHERE member=? AND lesson=?', x.me.id, +b.id); return {}; },
   async posts(b, x) { const k = ['oracion', 'testimonio', 'charla'].includes(b.kind) ? b.kind : '', z = b.kind === 'cerca' ? x.me.country || '-' : ''; return { posts: (await all(POSTQ + "WHERE (p.status='ok' OR (p.status='pend' AND p.member=?)) AND (?::text='' OR p.kind=?) AND (?::text='' OR (p.anon=0 AND m.country=?)) AND p.id<? ORDER BY p.id DESC LIMIT 20", x.me.id, x.me.id, k, k, z, z, +b.before || 9e15)).map(p => postOut(p, x.me)) }; },
@@ -321,11 +323,18 @@ const MEMBER = {
     return { city: (await one('SELECT count(*) n ' + W + C, m.country, m.id, m.city, m.region)).n, country: (await one('SELECT count(*) n ' + W, m.country, m.id)).n, people: (await all(`SELECT name,avatar,city,(lower(city)=lower(?) AND region=?) c ${W} ORDER BY c DESC,seen DESC LIMIT 24`, m.city, m.region, m.country, m.id)).map(p => ({ name: short(p.name), avatar: imgUrl(p.avatar), city: p.city, same: p.c })) }; },
   // Test del cristiano integral: 15 respuestas de 0 a 3, tres por área. Solo se guarda el resultado de cada área.
   async test(b, x) { const r = b.r; if (!Array.isArray(r) || r.length !== 15 || !r.every(v => Number.isInteger(v) && v >= 0 && v <= 3)) throw new Bad('Falta responder alguna pregunta.'); await limit('te' + x.me.id, 10, 36e5); const s = [0, 1, 2, 3, 4].map(i => Math.round((r[i * 3] + r[i * 3 + 1] + r[i * 3 + 2]) / 9 * 100)); await run('INSERT INTO tests(member,at,s0,s1,s2,s3,s4) VALUES(?,?,?,?,?,?,?)', x.me.id, now(), ...s); return {}; },
+  async contact(b, x) {
+    const kind = Object.hasOwn(INVITA, b.kind) ? b.kind : 'otro', org = txt(b.org, 120), city = txt(b.city, 120), body = txt(b.body, 1500, 'el mensaje'), date = b.date || '', phone = String(b.phone || '').replace(/[^\d+]/g, '');
+    if (date && !goodDate(date)) throw new Bad('Revisa la fecha.'); if (!/^\+\d{8,15}$/.test(phone)) throw new Bad('Escribe tu WhatsApp con el código de país, por ejemplo +57 300 123 4567.'); await limit('in' + x.me.id, 5, 36e5);
+    await run('INSERT INTO contacts(member,kind,org,city,date,phone,body,at) VALUES(?,?,?,?,?,?,?,?)', x.me.id, kind, org, city, date, phone, body, now());
+    bg((async () => { if (!await mailReady()) return; for (const to of ADMINS) await mail(to, 'Nueva solicitud: ' + INVITA[kind], mailHtml([x.me.name + ' (' + x.me.email + ')', INVITA[kind] + (org ? ' · ' + org : ''), [city, date].filter(Boolean).join(' · '), 'WhatsApp: ' + phone, body].filter(Boolean).join('\n\n'), { btn: 'Ver solicitudes', url: SITE + '/app.html' })); })()); return {};
+  },
   async avatar(b, x) { await limit('av' + x.me.id, 10, 36e5); const p = b.img ? await saveImg(b.img) : ''; await run('UPDATE members SET avatar=? WHERE id=?', p, x.me.id); dropImgs([x.me.avatar]); return { avatar: imgUrl(p) }; },
   async leave(b, x) { if (b.sure !== true) throw new Bad('Confirma primero.'); if (x.me.role === 'admin') throw new Bad('Una cuenta de administrador no se borra desde aquí.'); await dropMember(x.me.id); return {}; },
   async logout(b, x) { await run('DELETE FROM sessions WHERE hash=?', x.me.hash); return {}; }
 };
 const dropMember = async id => { dropImgs((await all('SELECT img i FROM posts WHERE member=? UNION ALL SELECT avatar FROM members WHERE id=?', id, id)).map(r => r.i)); await run('DELETE FROM codes WHERE email=(SELECT email FROM members WHERE id=?)', id); await run('DELETE FROM members WHERE id=?', id); };
+const invCount = async () => (await one("SELECT count(*) n FROM contacts WHERE status='nueva'")).n;
 const modCount = async () => (await one("SELECT (SELECT count(*) FROM posts WHERE status='pend')+(SELECT count(DISTINCT type||target) FROM reports) n")).n;
 const TABLES = { lessons: { area: 20, title: 120, body: 6000, ref: 80, challenge: 400, video: 300, pos: 'n' }, gifts: { title: 120, body: 400, url: 400, pos: 'n' }, media: { title: 120, body: 300, url: 400, pos: 'n' }, events: { title: 120, date: 10, time: 5, place: 160, body: 600, url: 400 } };
 const ADMIN = {
@@ -360,6 +369,8 @@ const ADMIN = {
     await sql.begin(async t => { const [{ id }] = await t.unsafe("INSERT INTO lyv.camps(subject,body,btn,url,aud,status,at) VALUES($1,$2,$3,$4,$5,'enviando',$6) RETURNING id", [c.subject, c.body, c.btn, c.url, b.aud, now()]); await t.unsafe("INSERT INTO lyv.sends(camp,member,st) SELECT $1::bigint,m.id,'pend' FROM lyv.members m WHERE m.id = ANY($2::bigint[])", [id, ids.map(m => m.id)]); }); bg(tick()); return { n: ids.length };
   }
 };
+ADMIN.contacts = async () => ({ rows: await all('SELECT c.*,m.name,m.email FROM contacts c JOIN members m ON m.id=c.member ORDER BY c.id DESC LIMIT 300') });
+ADMIN.contactset = async b => { const id = +b.id || 0; if (b.status === 'del') await run('DELETE FROM contacts WHERE id=?', id); else if (['nueva', 'contactada', 'cerrada'].includes(b.status)) await run('UPDATE contacts SET status=? WHERE id=?', b.status, id); else throw new Bad('Acción desconocida'); return {}; };
 ADMIN.export = async () => ({ rows: (await all('SELECT * FROM members ORDER BY id')).map(m => [m.name, m.email, new Date(m.created).toISOString().slice(0, 10), m.verified ? 'sí' : 'no', m.mail && !m.blocked ? 'sí' : 'no', m.src, m.city, m.region, PAIS(m.country), m.num || '']) });
 // ---------- finanzas (solo administradores)
 // tag de un movimiento: nombre del tipo, 'p:<bolsillo>' si es un reparto, 'd:<id>' si es un abono a una deuda.
