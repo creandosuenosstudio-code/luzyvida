@@ -1,0 +1,26 @@
+function mountRegistro(onIn) {
+  const root = $('#root'), track = (...a) => { try { window.fbq && fbq('track', ...a); } catch {} };
+  let mode = 'start', email = '', last = null;
+  root.innerHTML = `<div class="reg"><div class="regpic"><img src="img/portadores-08.jpg" alt="Portadores de Luz y Vida reunidos"><div class="regcap"><img src="img/logo.png" width="52" height="52" alt="Luz y Vida Music"><p>Una comunidad para poner en orden tu vida a la manera de Dios.</p></div></div><main class="regbox"><div id="rb"></div></main></div>`;
+  const src = (() => { const q = new URLSearchParams(location.search); return ['utm_source', 'utm_campaign'].map(k => q.get(k)).filter(Boolean).join(' / ').slice(0, 80); })();
+  function draw() {
+    const b = $('#rb');
+    if (mode === 'code') {
+      b.innerHTML = `<h1>Revisa tu correo</h1><p class="lead">Te enviamos un código de 6 números a <b>${esc(email)}</b>. ${last?.login ? 'Si no estás registrado con ese correo, no te llegará.' : ''}</p><form id="fc"><label for="code">Código</label><input class="inp code" id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required><button class="btn pri big">Entrar</button></form><p class="alt">¿No llegó? Mira en spam o promociones.<br><button class="link" id="again">Enviar otro código</button> <button class="link" id="chg">Cambiar correo</button></p>`;
+      $('#code').focus();
+      $('#fc').onsubmit = e => { e.preventDefault(); busy($('#fc button'), async () => { const r = await call('verify', { email, code: $('#code').value }); if (r.isNew) track('CompleteRegistration'); setTimeout(onIn, window.DEMO ? 0 : 350); }); };
+      $('#again').onclick = e => busy(e.target, async () => { await call(last.login ? 'login' : 'start', last.b); toast('Te enviamos otro código.'); });
+      $('#chg').onclick = () => { mode = last.login ? 'login' : 'start'; draw(); };
+      return;
+    }
+    const st = mode === 'start';
+    b.innerHTML = `<h1>${st ? 'Hazte Portador de Luz y Vida' : 'Qué bueno verte otra vez'}</h1><p class="lead">${st ? 'Regístrate gratis y entra a la plataforma con tus 3 regalos.' : 'Escribe tu correo y te enviamos un código para entrar.'}</p>
+<form id="fr">${st ? '<label for="name">Tu nombre</label><input class="inp" id="name" autocomplete="name" maxlength="60" required>' : ''}<label for="email">Tu correo</label><input class="inp" id="email" type="email" autocomplete="email" maxlength="200" value="${esc(email)}" required>
+${st ? '<label class="chk"><input type="checkbox" id="accept" required><span>Acepto la <a href="/privacidad" target="_blank" rel="noopener">política de datos</a> y recibir correos de Luz y Vida. Puedo darme de baja cuando quiera.</span></label>' : ''}<button class="btn pri big">${st ? 'Quiero ser Portador' : 'Enviarme el código'}</button></form>
+<p class="alt">${st ? '¿Ya eres Portador?' : '¿Aún no te registras?'} <button class="link" id="sw">${st ? 'Entrar' : 'Crear mi cuenta gratis'}</button></p>
+${st ? '<ul class="incl"><li><b>3 guías de regalo</b> Vida cristiana, finanzas y salud</li><li><b>La ruta de los 5 pasos</b> Enseñanzas cortas con retos</li><li><b>Comunidad</b> Oración, testimonios y grupo de WhatsApp</li><li><b>Nuestra música</b> Estrenos y Laboratorios de Vida</li></ul>' : ''}`;
+    $('#sw').onclick = () => { email = $('#email').value; mode = st ? 'login' : 'start'; draw(); };
+    $('#fr').onsubmit = e => { e.preventDefault(); busy($('#fr .btn'), async () => { email = $('#email').value.trim(); last = { login: !st, b: st ? { email, name: $('#name').value, accept: $('#accept').checked, src } : { email } }; await call(st ? 'start' : 'login', last.b); if (st) track('Lead', { content_name: 'Registro Portadores' }); mode = 'code'; draw(); }); };
+  }
+  draw();
+}
