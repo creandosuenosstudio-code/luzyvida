@@ -1,0 +1,1 @@
+$('#ok').onclick = e => busy(e.target, async () => { const r = await fetch(API + '/baja' + location.search, { method: 'POST' }); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'No se pudo. Intenta de nuevo.'); $('#b').innerHTML = '<p>Listo. Ya no recibirás más correos. Puedes volver a activarlos en «Mi perfil».</p>'; });
