@@ -2,7 +2,7 @@ const TYPO = { 'gmial.com': 'gmail.com', 'gmai.com': 'gmail.com', 'gmal.com': 'g
 function mountRegistro(onIn) {
   const root = $('#root'), track = (...a) => { try { window.fbq && fbq('track', ...a); } catch {} };
   let mode = 'start', email = '', last = null, warned = '';
-  root.innerHTML = `<div class="reg"><div class="regvid"><div class="vsl"><iframe id="vsl" src="https://player.vimeo.com/video/1220939175?autoplay=1&muted=1&loop=1&badge=0&autopause=0&playsinline=1" title="Mensaje de Luz y Vida" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" allowfullscreen></iframe></div><div class="regcap"><img src="img/logo.png" width="52" height="52" alt="Luz y Vida Music"><p>Una comunidad para poner en orden tu vida a la manera de Dios.</p></div></div><main class="regbox"><div id="rb"></div></main></div>`;
+  root.innerHTML = `<div class="reg"><div class="regvid"><header><h1>Amas a Dios, pero ¿tus <em>finanzas, tu familia y tus emociones</em> van por otro lado?</h1><p>Descubre los 5 pasos para poner en orden tu vida a la manera de Dios. Únete gratis y recibe 3 guías para empezar hoy.</p></header><div class="vsl"><iframe id="vsl" src="https://player.vimeo.com/video/1220939175?autoplay=1&muted=1&loop=1&badge=0&autopause=0&playsinline=1" title="Mensaje de Luz y Vida" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" allowfullscreen></iframe></div></div><main class="regbox"><div id="rb"></div></main></div>`;
   // Mismo ritmo que tenía el video en la landing anterior (1,2x).
   const V = 'https://player.vimeo.com', say = (method, value) => $('#vsl')?.contentWindow?.postMessage(JSON.stringify({ method, value }), V);
   addEventListener('message', e => { if (e.origin !== V) return; let d = e.data; try { if (typeof d === 'string') d = JSON.parse(d); } catch { return; } if (d?.event === 'ready') say('setPlaybackRate', 1.2); });
@@ -10,7 +10,7 @@ function mountRegistro(onIn) {
   function draw() {
     const b = $('#rb');
     if (mode === 'code') {
-      b.innerHTML = `<h1>Revisa tu correo</h1><p class="lead">${last?.known ? 'Ya tienes cuenta con ese correo. ' : ''}Te enviamos un código de 6 números a <b>${esc(email)}</b>. ${last?.login ? 'Si no estás registrado con ese correo, no te llegará.' : ''}</p><form id="fc"><label for="code">Código</label><input class="inp code" id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required><button class="btn pri big">Entrar</button></form><p class="alt">¿No llegó? Mira en spam o promociones.<br><button class="link" id="again">Enviar otro código</button> <button class="link" id="chg">Cambiar correo</button></p>`;
+      b.innerHTML = `<h2>Revisa tu correo</h2><p class="lead">${last?.known ? 'Ya tienes cuenta con ese correo. ' : ''}Te enviamos un código de 6 números a <b>${esc(email)}</b>. ${last?.login ? 'Si no estás registrado con ese correo, no te llegará.' : ''}</p><form id="fc"><label for="code">Código</label><input class="inp code" id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required><button class="btn pri big">Entrar</button></form><p class="alt">¿No llegó? Mira en spam o promociones.<br><button class="link" id="again">Enviar otro código</button> <button class="link" id="chg">Cambiar correo</button></p>`;
       $('#code').focus();
       $('#fc').onsubmit = e => { e.preventDefault(); busy($('#fc button'), async () => { const r = await call('verify', { email, code: $('#code').value }); if (r.token) session.set(r.token); setTimeout(onIn, window.DEMO ? 0 : 350); }); };
       $('#again').onclick = e => busy(e.target, async () => { await call(last.login ? 'login' : 'start', last.b); toast('Te enviamos otro código.'); });
@@ -18,7 +18,7 @@ function mountRegistro(onIn) {
       return;
     }
     const st = mode === 'start';
-    b.innerHTML = `<h1>${st ? 'Hazte Portador de Luz y Vida' : 'Qué bueno verte otra vez'}</h1><p class="lead">${st ? 'Regístrate gratis y entra a la plataforma con tus 3 regalos.' : 'Escribe tu correo y te enviamos un código para entrar.'}</p>
+    b.innerHTML = `<img class="rlogo" src="img/logo.png" width="52" height="52" alt="Luz y Vida Music"><h2>${st ? 'Hazte Portador de Luz y Vida' : 'Qué bueno verte otra vez'}</h2><p class="lead">${st ? 'Regístrate gratis y entra con tus 3 regalos.' : 'Escribe tu correo y te enviamos un código para entrar.'}</p>
 <form id="fr">${st ? '<label for="name">Tu nombre</label><input class="inp" id="name" autocomplete="name" maxlength="60" required>' : ''}<label for="email">Tu correo</label><input class="inp" id="email" type="email" autocomplete="email" maxlength="200" value="${esc(email)}" required>
 ${st ? '<label class="chk"><input type="checkbox" id="accept" required><span>Acepto la <a href="privacidad.html" target="_blank" rel="noopener">política de datos</a> y recibir correos de Luz y Vida. Puedo darme de baja cuando quiera.</span></label>' : ''}<button class="btn pri big">${st ? 'Quiero ser Portador' : 'Enviarme el código'}</button></form>
 <p class="alt">${st ? '¿Ya eres Portador?' : '¿Aún no te registras?'} <button class="link" id="sw">${st ? 'Entrar' : 'Crear mi cuenta gratis'}</button></p>
