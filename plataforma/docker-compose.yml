@@ -14,7 +14,7 @@ services:
     environment:
       # Al pasar al dominio definitivo se cambian SELF_URL y la regla Host de arriba.
       SELF_URL: https://portadores.srv2292142.hstgr.cloud
-      ADMIN_EMAILS: creandosuenosstudio@gmail.com
+      ADMIN_EMAILS: agendaluzyvidaband@gmail.com
       DATA_DIR: /data
     volumes:
       - portadores_data:/data
