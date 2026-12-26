@@ -170,11 +170,12 @@ CREATE TABLE IF NOT EXISTS lyv.sends(camp BIGINT REFERENCES lyv.camps(id) ON DEL
 CREATE TABLE IF NOT EXISTS lyv.fin_fixed(id BIGSERIAL PRIMARY KEY, title TEXT NOT NULL, amount BIGINT NOT NULL);
 CREATE TABLE IF NOT EXISTS lyv.fin_debt(id BIGSERIAL PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, amount BIGINT NOT NULL);
 CREATE TABLE IF NOT EXISTS lyv.fin_mov(id BIGSERIAL PRIMARY KEY, date TEXT NOT NULL, kind TEXT NOT NULL, amount BIGINT NOT NULL, title TEXT NOT NULL, tag TEXT DEFAULT '', note TEXT DEFAULT '', who TEXT DEFAULT '', at BIGINT); CREATE INDEX IF NOT EXISTS fin_mov_d ON lyv.fin_mov(date);
-ALTER TABLE lyv.members ADD COLUMN IF NOT EXISTS avatar TEXT DEFAULT ''; ALTER TABLE lyv.posts ADD COLUMN IF NOT EXISTS img TEXT DEFAULT '';`;
+ALTER TABLE lyv.members ADD COLUMN IF NOT EXISTS avatar TEXT DEFAULT ''; ALTER TABLE lyv.posts ADD COLUMN IF NOT EXISTS img TEXT DEFAULT '';
+ALTER TABLE lyv.members ADD COLUMN IF NOT EXISTS city TEXT DEFAULT '', ADD COLUMN IF NOT EXISTS region TEXT DEFAULT '', ADD COLUMN IF NOT EXISTS country TEXT DEFAULT '';`;
 let SECRET = '';
 async function init() {
   if (SECRET) return;
-  if (!(await sql.unsafe("SELECT 1 FROM information_schema.columns WHERE table_schema='lyv' AND table_name='posts' AND column_name='img'")).length || !await get('secret')) await sql.begin(async t => {
+  if (!(await sql.unsafe("SELECT 1 FROM information_schema.columns WHERE table_schema='lyv' AND table_name='members' AND column_name='country'")).length || !await get('secret')) await sql.begin(async t => {
     await t.unsafe('SELECT pg_advisory_xact_lock(7312026)'); await t.unsafe(SCHEMA);
     if ((await t.unsafe("SELECT 1 FROM lyv.settings WHERE k='secret'")).length) return;
     for (const [k, v] of Object.entries({ whatsapp: 'https://chat.whatsapp.com/JrhT009rrjaJWRWdSAFcEL', video: 'https://vimeo.com/1220939175', review: '1', daily: '200', mailName: 'Luz y Vida Music', mailFrom: 'hola@luzyvidamusic.com', secret: crypto.randomBytes(32).toString('hex') })) await t.unsafe('INSERT INTO lyv.settings VALUES($1,$2)', [k, v]);
@@ -231,6 +232,8 @@ async function limit(k, max, ms) { k = sha(SECRET + k).slice(0, 32); if ((await 
 async function clean() { await run('DELETE FROM hits WHERE at<?', now() - 36e5); await run('DELETE FROM sessions WHERE exp<?', now()); await run('DELETE FROM codes WHERE exp<?', now()); await run('DELETE FROM members WHERE verified IS NULL AND created<?', now() - 30 * DAY); }
 const cleanMail = e => { e = String(e || '').trim().toLowerCase(); if (e.length > 200 || !/^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>".]{2,}$/.test(e)) throw new Bad('Revisa tu correo: parece incompleto.'); return e; };
 const txt = (v, max, label) => { v = String(v ?? '').trim(); if (label && !v) throw new Bad('Falta ' + label + '.'); if (v.length > max) throw new Bad((label ? 'Es muy largo: ' + label : 'El texto es muy largo') + ' (máximo ' + max + ' letras).'); return v; };
+const PAIS = (() => { try { const d = new Intl.DisplayNames('es', { type: 'region' }); return c => { try { return c ? d.of(c) : ''; } catch { return c; } }; } catch { return c => c || ''; } })();
+const place = b => { if (!b || !b.city) return { city: '', region: '', country: '' }; const city = txt(b.city, 80), region = txt(b.region, 80), country = String(b.country || ''); if (!/^[A-Z]{2}$/.test(country) || /^(ZZ|EU|EZ|UN|X[AB]|QO)$/.test(country) || PAIS(country) === country) throw new Bad('Escoge tu país.'); if (/[<>]|https?:/i.test(city + region)) throw new Bad('Escribe solo tu ciudad.'); return { city, region, country }; };
 const codeHash = (e, c) => crypto.createHmac('sha256', SECRET).update(e + ':' + c).digest('hex');
 async function sendCode(email) {
   const c = String(crypto.randomInt(0, 1e6)).padStart(6, '0');
@@ -250,10 +253,10 @@ const PUBLIC = {
   async start(b, x) {
     const email = cleanMail(b.email), name = txt(b.name, 60, 'tu nombre'); if (/[<>]|https?:/i.test(name)) throw new Bad('Escribe solo tu nombre.');
     if (b.accept !== true) throw new Bad('Para registrarte necesitas aceptar la política de datos.');
-    await limit('ip' + x.ip, 40, 36e5); await limit('em' + email, 4, 9e5);
+    const L = place(b.place); await limit('ip' + x.ip, 40, 36e5); await limit('em' + email, 4, 9e5);
     const admin = ADMINS.includes(email), v = admin ? null : now();
     // Correo nuevo: entra de una vez, sin código. Si ya existe (o es administrador), pide el código para que nadie entre a una cuenta ajena.
-    const m = await one("INSERT INTO members(email,name,role,created,consent,src,verified,seen) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(email) DO UPDATE SET name=excluded.name,consent=excluded.consent,verified=excluded.verified,seen=excluded.seen WHERE members.verified IS NULL AND members.blocked=0 RETURNING *", email, name, admin ? 'admin' : 'member', now(), now(), txt(b.src, 80), v, v);
+    const m = await one("INSERT INTO members(email,name,role,created,consent,src,verified,seen,city,region,country) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(email) DO UPDATE SET name=excluded.name,city=excluded.city,region=excluded.region,country=excluded.country,consent=excluded.consent,verified=excluded.verified,seen=excluded.seen WHERE members.verified IS NULL AND members.blocked=0 RETURNING *", email, name, admin ? 'admin' : 'member', now(), now(), txt(b.src, 80), v, v, L.city, L.region, L.country);
     if (m && !admin) { bg(welcome(m)); return { isNew: true, token: await open(m.id) }; }
     const e = m || await one('SELECT * FROM members WHERE email=?', email); if (!e.blocked) await sendCode(email); return { code: true };
   },
@@ -282,19 +285,19 @@ async function saveImg(b64) {
 }
 const dropImgs = l => { l = l.filter(Boolean); if (l.length) bg(sto('/object/muro', 'DELETE', JSON.stringify({ prefixes: l })).then(r => r.text())); };
 const short = n => { const p = n.trim().split(/\s+/); return p[0] + (p[1] ? ' ' + p[1][0].toUpperCase() + '.' : ''); };
-const postOut = (p, me) => ({ id: p.id, kind: p.kind, body: p.body, at: p.at, status: p.status, mine: p.member === me.id, name: p.anon ? 'Un Portador' : short(p.name), band: !p.anon && p.role === 'admin', avatar: p.anon ? '' : imgUrl(p.avatar), img: imgUrl(p.img), reacts: p.r, comments: p.c, reacted: !!p.me });
-const POSTQ = `SELECT p.*,m.name,m.role,m.avatar,(SELECT count(*) FROM reacts WHERE post=p.id) r,(SELECT count(*) FROM comments WHERE post=p.id AND status='ok') c,(SELECT 1 FROM reacts WHERE post=p.id AND member=?) me FROM posts p JOIN members m ON m.id=p.member `;
+const postOut = (p, me) => ({ id: p.id, kind: p.kind, body: p.body, at: p.at, status: p.status, mine: p.member === me.id, name: p.anon ? 'Un Portador' : short(p.name), band: !p.anon && p.role === 'admin', city: p.anon ? '' : p.city, country: p.anon ? '' : p.country, avatar: p.anon ? '' : imgUrl(p.avatar), img: imgUrl(p.img), reacts: p.r, comments: p.c, reacted: !!p.me });
+const POSTQ = `SELECT p.*,m.name,m.role,m.avatar,m.city,m.country,(SELECT count(*) FROM reacts WHERE post=p.id) r,(SELECT count(*) FROM comments WHERE post=p.id AND status='ok') c,(SELECT 1 FROM reacts WHERE post=p.id AND member=?) me FROM posts p JOIN members m ON m.id=p.member `;
 const seePost = async (id, me) => { const p = await one('SELECT * FROM posts WHERE id=?', +id || 0); if (!p || (p.status !== 'ok' && me.role !== 'admin')) throw new Bad('Esa publicación ya no está.', 404); return p; };
 const giftOut = g => ({ id: g.id, title: g.title, body: g.body, url: g.url, has: !!g.url });
 const MEMBER = {
   async boot(b, x) {
-    const me = x.me; return { me: { name: me.name, email: me.email, role: me.role, mail: !!me.mail, avatar: imgUrl(me.avatar) }, whatsapp: await get('whatsapp'), video: await get('video'), review: await get('review') === '1',
+    const me = x.me; return { me: { name: me.name, email: me.email, role: me.role, mail: !!me.mail, avatar: imgUrl(me.avatar), city: me.city, region: me.region, country: me.country }, whatsapp: await get('whatsapp'), video: await get('video'), review: await get('review') === '1',
       lessons: await all('SELECT * FROM lessons ORDER BY pos,id'), done: (await all('SELECT lesson FROM progress WHERE member=?', me.id)).map(r => r.lesson), gifts: (await all('SELECT * FROM gifts ORDER BY pos,id')).map(giftOut),
       media: await all('SELECT * FROM media ORDER BY pos,id DESC'), events: await all('SELECT * FROM events WHERE date>=? ORDER BY date,time', me.role === 'admin' ? '0' : today()), today: today(), members: (await one('SELECT count(*) n FROM members WHERE verified IS NOT NULL')).n,
       todo: me.role === 'admin' ? await modCount() : 0 };
   },
   async done(b, x) { if (!await one('SELECT 1 x FROM lessons WHERE id=?', +b.id || 0)) throw new Bad('Esa lección ya no está.', 404); b.on ? await run('INSERT INTO progress VALUES(?,?,?) ON CONFLICT DO NOTHING', x.me.id, +b.id, now()) : await run('DELETE FROM progress WHERE member=? AND lesson=?', x.me.id, +b.id); return {}; },
-  async posts(b, x) { const k = ['oracion', 'testimonio', 'charla'].includes(b.kind) ? b.kind : ''; return { posts: (await all(POSTQ + "WHERE (p.status='ok' OR (p.status='pend' AND p.member=?)) AND (?::text='' OR p.kind=?) AND p.id<? ORDER BY p.id DESC LIMIT 20", x.me.id, x.me.id, k, k, +b.before || 9e15)).map(p => postOut(p, x.me)) }; },
+  async posts(b, x) { const k = ['oracion', 'testimonio', 'charla'].includes(b.kind) ? b.kind : '', z = b.kind === 'cerca' ? x.me.country || '-' : ''; return { posts: (await all(POSTQ + "WHERE (p.status='ok' OR (p.status='pend' AND p.member=?)) AND (?::text='' OR p.kind=?) AND (?::text='' OR (p.anon=0 AND m.country=?)) AND p.id<? ORDER BY p.id DESC LIMIT 20", x.me.id, x.me.id, k, k, z, z, +b.before || 9e15)).map(p => postOut(p, x.me)) }; },
   async post(b, x) {
     await limit('po' + x.me.id, 8, 36e5); const kind = ['oracion', 'testimonio', 'charla'].includes(b.kind) ? b.kind : 'charla', body = txt(b.body, 1500, b.img ? '' : 'el mensaje'), img = b.img ? await saveImg(b.img) : '';
     const st = await get('review') === '1' && x.me.role !== 'admin' ? 'pend' : 'ok'; await run('INSERT INTO posts(member,kind,anon,body,status,at,img) VALUES(?,?,?,?,?,?,?)', x.me.id, kind, b.anon ? 1 : 0, body, st, now(), img); return { status: st };
@@ -306,6 +309,10 @@ const MEMBER = {
   async delcomment(b, x) { await run('DELETE FROM comments WHERE id=? AND member=?', +b.id || 0, x.me.id); return {}; },
   async report(b, x) { const t = b.type === 'comment' ? 'comment' : 'post'; if (!await one(`SELECT 1 x FROM ${t}s WHERE id=?`, +b.id || 0)) throw new Bad('Ya no está.', 404); await run('INSERT INTO reports VALUES(?,?,?,?) ON CONFLICT DO NOTHING', t, +b.id, x.me.id, now()); return {}; },
   async profile(b, x) { await run('UPDATE members SET name=?,mail=? WHERE id=?', txt(b.name, 60, 'tu nombre'), b.mail ? 1 : 0, x.me.id); return {}; },
+  async place(b, x) { const L = place(b.place); if (!L.city) throw new Bad('Falta tu ciudad.'); await run('UPDATE members SET city=?,region=?,country=? WHERE id=?', L.city, L.region, L.country, x.me.id); return L; },
+  // Portadores del mismo país, primero los de la misma ciudad. Nunca muestra correos.
+  async near(b, x) { const m = x.me, W = 'FROM members WHERE verified IS NOT NULL AND blocked=0 AND country=? AND id<>?', C = ' AND lower(city)=lower(?) AND region=?'; if (!m.country) return { city: 0, country: 0, people: [] };
+    return { city: (await one('SELECT count(*) n ' + W + C, m.country, m.id, m.city, m.region)).n, country: (await one('SELECT count(*) n ' + W, m.country, m.id)).n, people: (await all(`SELECT name,avatar,city,(lower(city)=lower(?) AND region=?) c ${W} ORDER BY c DESC,seen DESC LIMIT 24`, m.city, m.region, m.country, m.id)).map(p => ({ name: short(p.name), avatar: imgUrl(p.avatar), city: p.city, same: p.c })) }; },
   async avatar(b, x) { await limit('av' + x.me.id, 10, 36e5); const p = b.img ? await saveImg(b.img) : ''; await run('UPDATE members SET avatar=? WHERE id=?', p, x.me.id); dropImgs([x.me.avatar]); return { avatar: imgUrl(p) }; },
   async leave(b, x) { if (b.sure !== true) throw new Bad('Confirma primero.'); if (x.me.role === 'admin') throw new Bad('Una cuenta de administrador no se borra desde aquí.'); await dropMember(x.me.id); return {}; },
   async logout(b, x) { await run('DELETE FROM sessions WHERE hash=?', x.me.hash); return {}; }
@@ -314,9 +321,9 @@ const dropMember = async id => { dropImgs((await all('SELECT img i FROM posts WH
 const modCount = async () => (await one("SELECT (SELECT count(*) FROM posts WHERE status='pend')+(SELECT count(DISTINCT type||target) FROM reports) n")).n;
 const TABLES = { lessons: { area: 20, title: 120, body: 6000, ref: 80, challenge: 400, video: 300, pos: 'n' }, gifts: { title: 120, body: 400, url: 400, pos: 'n' }, media: { title: 120, body: 300, url: 400, pos: 'n' }, events: { title: 120, date: 10, time: 5, place: 160, body: 600, url: 400 } };
 const ADMIN = {
-  async stats() { const c = async q => (await one(q)).n, V = 'FROM members WHERE verified IS NOT NULL'; return { total: await c('SELECT count(*) n ' + V), week: await c(`SELECT count(*) n ${V} AND verified>${now() - 7 * DAY}`), active: await c(`SELECT count(*) n ${V} AND seen>${now() - 7 * DAY}`), mail: await c(`SELECT count(*) n ${V} AND mail=1 AND blocked=0`), pending: await c('SELECT count(*) n FROM members WHERE verified IS NULL'), started: await c('SELECT count(DISTINCT member) n FROM progress'),
+  async stats() { const c = async q => (await one(q)).n, V = 'FROM members WHERE verified IS NOT NULL'; return { total: await c('SELECT count(*) n ' + V), week: await c(`SELECT count(*) n ${V} AND verified>${now() - 7 * DAY}`), active: await c(`SELECT count(*) n ${V} AND seen>${now() - 7 * DAY}`), mail: await c(`SELECT count(*) n ${V} AND mail=1 AND blocked=0`), pending: await c('SELECT count(*) n FROM members WHERE verified IS NULL'), started: await c('SELECT count(DISTINCT member) n FROM progress'), noplace: await c(`SELECT count(*) n ${V} AND country=''`), countries: await all(`SELECT country,count(*) n ${V} AND country<>'' GROUP BY 1 ORDER BY 2 DESC,1`), cities: await all(`SELECT city,region,country,count(*) n ${V} AND country<>'' GROUP BY 1,2,3 ORDER BY 4 DESC,1 LIMIT 100`),
     days: await Promise.all(Array.from({ length: 14 }, async (_, i) => { const a = dayStart() - (13 - i) * DAY; return { d: new Date(a).toISOString().slice(0, 10), n: (await one('SELECT count(*) n FROM members WHERE verified>=? AND verified<?', a, a + DAY)).n }; })) }; },
-  async members(b) { const q = '%' + String(b.q || '').replace(/[%_]/g, '') + '%'; return { members: await all('SELECT m.id,m.name,m.email,m.role,m.created,m.verified,m.seen,m.mail,m.blocked,m.src,(SELECT count(*) FROM progress WHERE member=m.id) done FROM members m WHERE m.name ILIKE ? OR m.email ILIKE ? ORDER BY m.id DESC LIMIT 200', q, q) }; },
+  async members(b) { const q = '%' + String(b.q || '').replace(/[%_]/g, '') + '%'; return { members: await all('SELECT m.id,m.name,m.email,m.role,m.created,m.verified,m.seen,m.mail,m.blocked,m.src,m.city,m.country,(SELECT count(*) FROM progress WHERE member=m.id) done FROM members m WHERE m.name ILIKE ? OR m.email ILIKE ? OR m.city ILIKE ? ORDER BY m.id DESC LIMIT 200', q, q, q) }; },
   async member(b, x) { const m = await one('SELECT * FROM members WHERE id=?', +b.id || 0); if (!m) throw new Bad('No existe.', 404); if (m.id === x.me.id || ADMINS.includes(m.email)) throw new Bad('Esta cuenta principal no se cambia desde aquí.');
     if (b.act === 'del') await dropMember(m.id); else if (b.act === 'block') { await run('UPDATE members SET blocked=1 WHERE id=?', m.id); await run('DELETE FROM sessions WHERE member=?', m.id); } else if (b.act === 'unblock') await run('UPDATE members SET blocked=0 WHERE id=?', m.id); else if (b.act === 'admin' || b.act === 'member') await run('UPDATE members SET role=? WHERE id=?', b.act, m.id); return {}; },
   async mod() { return { pend: (await all("SELECT p.id,p.kind,p.body,p.img,p.at,p.anon,m.name,m.id member FROM posts p JOIN members m ON m.id=p.member WHERE p.status='pend' ORDER BY p.id")).map(p => ({ ...p, img: imgUrl(p.img) })), rep: (await Promise.all((await all('SELECT type,target id,count(*) n FROM reports GROUP BY type,target')).map(async r => ({ ...r, ...await one(`SELECT t.body,${r.type === 'post' ? 't.img' : "''"} img,t.at,m.name FROM ${r.type === 'post' ? 'posts' : 'comments'} t JOIN members m ON m.id=t.member WHERE t.id=?`, r.id) })))).filter(r => r.at).map(r => ({ ...r, img: imgUrl(r.img) })) }; },
@@ -345,7 +352,7 @@ const ADMIN = {
     await sql.begin(async t => { const [{ id }] = await t.unsafe("INSERT INTO lyv.camps(subject,body,btn,url,aud,status,at) VALUES($1,$2,$3,$4,$5,'enviando',$6) RETURNING id", [c.subject, c.body, c.btn, c.url, b.aud, now()]); await t.unsafe("INSERT INTO lyv.sends(camp,member,st) SELECT $1::bigint,m.id,'pend' FROM lyv.members m WHERE m.id = ANY($2::bigint[])", [id, ids.map(m => m.id)]); }); bg(tick()); return { n: ids.length };
   }
 };
-ADMIN.export = async () => ({ rows: (await all('SELECT * FROM members ORDER BY id')).map(m => [m.name, m.email, new Date(m.created).toISOString().slice(0, 10), m.verified ? 'sí' : 'no', m.mail && !m.blocked ? 'sí' : 'no', m.src]) });
+ADMIN.export = async () => ({ rows: (await all('SELECT * FROM members ORDER BY id')).map(m => [m.name, m.email, new Date(m.created).toISOString().slice(0, 10), m.verified ? 'sí' : 'no', m.mail && !m.blocked ? 'sí' : 'no', m.src, m.city, m.region, PAIS(m.country)]) });
 // ---------- finanzas (solo administradores)
 // tag de un movimiento: nombre del tipo, 'p:<bolsillo>' si es un reparto, 'd:<id>' si es un abono a una deuda.
 const POCKETS = [['diezmo', 'Diezmo', 10, 0], ['boveda', 'Ahorro bóveda', 20, 1], ['operacion', 'Operación empresa', 55, 1], ['yepes', 'Familia Yepes', 5, 0], ['mondragon', 'Familia Mondragón', 5, 0], ['cs', 'Creando Sueños', 5, 0]].map(([id, name, pct, keep]) => ({ id, name, pct, keep: !!keep }));
@@ -386,7 +393,7 @@ Deno.serve(async req => {
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: h });
   try {
     await init(); const u = new URL(req.url), n = u.pathname.replace(/^(\/functions\/v1)?\/api\/?/, '');
-    if (n === '' && req.method === 'GET') return json(200, { ok: true });
+    if (n === '' && req.method === 'GET') return json(200, { ok: true, lugar: true });
     if (req.method !== 'POST') throw new Bad('No encontrado', 404);
     if (n === 'baja') { const id = u.searchParams.get('m'); if (!/^\d{1,15}$/.test(id || '') || !okUnsub(id, u.searchParams.get('t'))) throw new Bad('Este enlace no es válido. Ábrelo directamente desde el correo.'); await run('UPDATE members SET mail=0 WHERE id=?', +id); return json(200, {}); }
     if (o && !ORIGINS.includes(o)) throw new Bad('Origen no permitido', 403);
