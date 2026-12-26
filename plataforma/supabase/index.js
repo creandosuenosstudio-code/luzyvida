@@ -166,11 +166,14 @@ CREATE TABLE IF NOT EXISTS lyv.reports(type TEXT, target BIGINT, member BIGINT R
 CREATE TABLE IF NOT EXISTS lyv.media(id BIGSERIAL PRIMARY KEY, title TEXT, body TEXT, url TEXT, pos INT);
 CREATE TABLE IF NOT EXISTS lyv.events(id BIGSERIAL PRIMARY KEY, title TEXT, date TEXT, time TEXT, place TEXT, body TEXT, url TEXT);
 CREATE TABLE IF NOT EXISTS lyv.camps(id BIGSERIAL PRIMARY KEY, subject TEXT, body TEXT, btn TEXT, url TEXT, aud TEXT, status TEXT, note TEXT DEFAULT '', at BIGINT);
-CREATE TABLE IF NOT EXISTS lyv.sends(camp BIGINT REFERENCES lyv.camps(id) ON DELETE CASCADE, member BIGINT REFERENCES lyv.members(id) ON DELETE CASCADE, st TEXT, at BIGINT, PRIMARY KEY(camp,member));`;
+CREATE TABLE IF NOT EXISTS lyv.sends(camp BIGINT REFERENCES lyv.camps(id) ON DELETE CASCADE, member BIGINT REFERENCES lyv.members(id) ON DELETE CASCADE, st TEXT, at BIGINT, PRIMARY KEY(camp,member));
+CREATE TABLE IF NOT EXISTS lyv.fin_fixed(id BIGSERIAL PRIMARY KEY, title TEXT NOT NULL, amount BIGINT NOT NULL);
+CREATE TABLE IF NOT EXISTS lyv.fin_debt(id BIGSERIAL PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, amount BIGINT NOT NULL);
+CREATE TABLE IF NOT EXISTS lyv.fin_mov(id BIGSERIAL PRIMARY KEY, date TEXT NOT NULL, kind TEXT NOT NULL, amount BIGINT NOT NULL, title TEXT NOT NULL, tag TEXT DEFAULT '', note TEXT DEFAULT '', who TEXT DEFAULT '', at BIGINT); CREATE INDEX IF NOT EXISTS fin_mov_d ON lyv.fin_mov(date);`;
 let SECRET = '';
 async function init() {
   if (SECRET) return;
-  if (!(await sql.unsafe("SELECT to_regclass('lyv.sends') t"))[0].t || !await get('secret')) await sql.begin(async t => {
+  if (!(await sql.unsafe("SELECT to_regclass('lyv.fin_mov') t"))[0].t || !await get('secret')) await sql.begin(async t => {
     await t.unsafe('SELECT pg_advisory_xact_lock(7312026)'); await t.unsafe(SCHEMA);
     if ((await t.unsafe("SELECT 1 FROM lyv.settings WHERE k='secret'")).length) return;
     for (const [k, v] of Object.entries({ whatsapp: 'https://chat.whatsapp.com/JrhT009rrjaJWRWdSAFcEL', video: 'https://vimeo.com/1220939175', review: '1', daily: '200', mailName: 'Luz y Vida Music', mailFrom: 'hola@luzyvidamusic.com', secret: crypto.randomBytes(32).toString('hex') })) await t.unsafe('INSERT INTO lyv.settings VALUES($1,$2)', [k, v]);
@@ -331,6 +334,39 @@ const ADMIN = {
   }
 };
 ADMIN.export = async () => ({ rows: (await all('SELECT * FROM members ORDER BY id')).map(m => [m.name, m.email, new Date(m.created).toISOString().slice(0, 10), m.verified ? 'sí' : 'no', m.mail && !m.blocked ? 'sí' : 'no', m.src]) });
+// ---------- finanzas (solo administradores)
+// tag de un movimiento: nombre del tipo, 'p:<bolsillo>' si es un reparto, 'd:<id>' si es un abono a una deuda.
+const POCKETS = [['diezmo', 'Diezmo', 10, 0], ['boveda', 'Ahorro bóveda', 20, 1], ['operacion', 'Operación empresa', 55, 1], ['yepes', 'Familia Yepes', 5, 0], ['mondragon', 'Familia Mondragón', 5, 0], ['cs', 'Creando Sueños', 5, 0]].map(([id, name, pct, keep]) => ({ id, name, pct, keep: !!keep }));
+const pockets = async () => { try { return JSON.parse(await get('fin_pockets')); } catch { return POCKETS; } };
+const money = v => { v = Math.round(+v); if (!(v > 0 && v <= 1e12)) throw new Bad('Escribe un valor mayor que cero.'); return v; };
+const goodDate = d => /^20\d\d-\d\d-\d\d$/.test(d || '') && new Date(d + 'T00:00:00Z').toJSON()?.slice(0, 10) === d;
+const FIN = { mov: 'fin_mov', fixed: 'fin_fixed', debt: 'fin_debt' };
+ADMIN.fin = async () => ({ today: today(), movs: await all('SELECT id,date,kind,amount,title,tag,note,who FROM fin_mov ORDER BY date DESC,id DESC'), fixed: await all('SELECT * FROM fin_fixed ORDER BY id'), debts: await all('SELECT * FROM fin_debt ORDER BY id'), pockets: await pockets() });
+ADMIN.finsave = async (b, x) => {
+  const r = b.row || {}, id = +r.id || 0;
+  if (b.t === 'pockets') {
+    const old = await pockets(), v = old.map(p => { const n = +r[p.id]; if (!(n >= 0 && n <= 100)) throw new Bad('Revisa los porcentajes.'); return { ...p, pct: n }; });
+    if (Math.abs(v.reduce((a, p) => a + p.pct, 0) - 100) > .001) throw new Bad('Los porcentajes deben sumar 100.'); await set('fin_pockets', JSON.stringify(v)); return {};
+  }
+  if (!Object.hasOwn(FIN, b.t)) throw new Bad('Tabla desconocida');
+  const v = { title: txt(r.title, 160, 'la descripción'), amount: money(r.amount) };
+  if (b.t === 'debt') v.kind = r.kind === 'cobrar' ? 'cobrar' : 'debe';
+  if (b.t === 'mov') {
+    if (!goodDate(r.date)) throw new Bad('Revisa la fecha.');
+    Object.assign(v, { date: r.date, kind: r.kind === 'in' ? 'in' : 'out', tag: txt(r.tag, 60), note: txt(r.note, 300) });
+    const d = /^d:(\d+)$/.exec(v.tag); if (d) { const o = await one('SELECT kind FROM fin_debt WHERE id=?', +d[1]); if (!o) throw new Bad('Esa deuda ya no está.'); if ((o.kind === 'cobrar') !== (v.kind === 'in')) throw new Bad('Ese tipo no corresponde.'); }
+    if (v.tag.startsWith('p:') && (v.kind !== 'out' || !(await pockets()).some(p => 'p:' + p.id === v.tag && !p.keep))) throw new Bad('Ese tipo no corresponde.');
+    if (!id) Object.assign(v, { who: x.me.name, at: now() });
+  }
+  const K = Object.keys(v), T = FIN[b.t];
+  if (id) { if (!await one(`UPDATE ${T} SET ${K.map(k => k + '=?')} WHERE id=? RETURNING id`, ...Object.values(v), id)) throw new Bad('Ya no está.', 404); return { id }; }
+  return { id: (await one(`INSERT INTO ${T}(${K}) VALUES(${K.map(() => '?')}) RETURNING id`, ...Object.values(v))).id };
+};
+ADMIN.findel = async b => {
+  if (!Object.hasOwn(FIN, b.t)) throw new Bad('Tabla desconocida'); const id = +b.id || 0;
+  if (b.t === 'debt' && await one('SELECT 1 x FROM fin_mov WHERE tag=?', 'd:' + id)) throw new Bad('Esta deuda tiene abonos registrados. Borra primero esos movimientos.');
+  await run(`DELETE FROM ${FIN[b.t]} WHERE id=?`, id); return {};
+};
 // ---------- HTTP
 const cors = o => ({ 'access-control-allow-origin': ORIGINS.includes(o) ? o : ORIGINS[0], vary: 'Origin', 'access-control-allow-headers': 'authorization, content-type', 'access-control-allow-methods': 'POST, OPTIONS', 'access-control-max-age': '86400', 'cache-control': 'no-store' });
 Deno.serve(async req => {
