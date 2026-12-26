@@ -2,7 +2,10 @@ const TYPO = { 'gmial.com': 'gmail.com', 'gmai.com': 'gmail.com', 'gmal.com': 'g
 function mountRegistro(onIn) {
   const root = $('#root'), track = (...a) => { try { window.fbq && fbq('track', ...a); } catch {} };
   let mode = 'start', email = '', last = null, warned = '';
-  root.innerHTML = `<div class="reg"><div class="regpic"><img src="img/portadores-08.jpg" alt="Portadores de Luz y Vida reunidos"><div class="regcap"><img src="img/logo.png" width="52" height="52" alt="Luz y Vida Music"><p>Una comunidad para poner en orden tu vida a la manera de Dios.</p></div></div><main class="regbox"><div id="rb"></div></main></div>`;
+  root.innerHTML = `<div class="reg"><div class="regvid"><div class="vsl"><iframe id="vsl" src="https://player.vimeo.com/video/1220939175?autoplay=1&muted=1&loop=1&badge=0&autopause=0&playsinline=1" title="Mensaje de Luz y Vida" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" allowfullscreen></iframe></div><div class="regcap"><img src="img/logo.png" width="52" height="52" alt="Luz y Vida Music"><p>Una comunidad para poner en orden tu vida a la manera de Dios.</p></div></div><main class="regbox"><div id="rb"></div></main></div>`;
+  // Mismo ritmo que tenía el video en la landing anterior (1,2x).
+  const V = 'https://player.vimeo.com', say = (method, value) => $('#vsl')?.contentWindow?.postMessage(JSON.stringify({ method, value }), V);
+  addEventListener('message', e => { if (e.origin !== V) return; let d = e.data; try { if (typeof d === 'string') d = JSON.parse(d); } catch { return; } if (d?.event === 'ready') say('setPlaybackRate', 1.2); });
   const src = (() => { const q = new URLSearchParams(location.search); return ['utm_source', 'utm_campaign'].map(k => q.get(k)).filter(Boolean).join(' / ').slice(0, 80); })();
   function draw() {
     const b = $('#rb');
