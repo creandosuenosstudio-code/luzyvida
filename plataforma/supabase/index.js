@@ -169,11 +169,12 @@ CREATE TABLE IF NOT EXISTS lyv.camps(id BIGSERIAL PRIMARY KEY, subject TEXT, bod
 CREATE TABLE IF NOT EXISTS lyv.sends(camp BIGINT REFERENCES lyv.camps(id) ON DELETE CASCADE, member BIGINT REFERENCES lyv.members(id) ON DELETE CASCADE, st TEXT, at BIGINT, PRIMARY KEY(camp,member));
 CREATE TABLE IF NOT EXISTS lyv.fin_fixed(id BIGSERIAL PRIMARY KEY, title TEXT NOT NULL, amount BIGINT NOT NULL);
 CREATE TABLE IF NOT EXISTS lyv.fin_debt(id BIGSERIAL PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, amount BIGINT NOT NULL);
-CREATE TABLE IF NOT EXISTS lyv.fin_mov(id BIGSERIAL PRIMARY KEY, date TEXT NOT NULL, kind TEXT NOT NULL, amount BIGINT NOT NULL, title TEXT NOT NULL, tag TEXT DEFAULT '', note TEXT DEFAULT '', who TEXT DEFAULT '', at BIGINT); CREATE INDEX IF NOT EXISTS fin_mov_d ON lyv.fin_mov(date);`;
+CREATE TABLE IF NOT EXISTS lyv.fin_mov(id BIGSERIAL PRIMARY KEY, date TEXT NOT NULL, kind TEXT NOT NULL, amount BIGINT NOT NULL, title TEXT NOT NULL, tag TEXT DEFAULT '', note TEXT DEFAULT '', who TEXT DEFAULT '', at BIGINT); CREATE INDEX IF NOT EXISTS fin_mov_d ON lyv.fin_mov(date);
+ALTER TABLE lyv.members ADD COLUMN IF NOT EXISTS avatar TEXT DEFAULT ''; ALTER TABLE lyv.posts ADD COLUMN IF NOT EXISTS img TEXT DEFAULT '';`;
 let SECRET = '';
 async function init() {
   if (SECRET) return;
-  if (!(await sql.unsafe("SELECT to_regclass('lyv.fin_mov') t"))[0].t || !await get('secret')) await sql.begin(async t => {
+  if (!(await sql.unsafe("SELECT 1 FROM information_schema.columns WHERE table_schema='lyv' AND table_name='posts' AND column_name='img'")).length || !await get('secret')) await sql.begin(async t => {
     await t.unsafe('SELECT pg_advisory_xact_lock(7312026)'); await t.unsafe(SCHEMA);
     if ((await t.unsafe("SELECT 1 FROM lyv.settings WHERE k='secret'")).length) return;
     for (const [k, v] of Object.entries({ whatsapp: 'https://chat.whatsapp.com/JrhT009rrjaJWRWdSAFcEL', video: 'https://vimeo.com/1220939175', review: '1', daily: '200', mailName: 'Luz y Vida Music', mailFrom: 'hola@luzyvidamusic.com', secret: crypto.randomBytes(32).toString('hex') })) await t.unsafe('INSERT INTO lyv.settings VALUES($1,$2)', [k, v]);
@@ -270,14 +271,24 @@ const PUBLIC = {
     if (isNew) bg(welcome(m)); bg(clean()); return { isNew, token: t };
   }
 };
+// ---------- fotos (Supabase Storage, carpeta pública "muro" con nombres al azar)
+const STO = env('SUPABASE_URL') + '/storage/v1', imgUrl = p => p ? STO + '/object/public/muro/' + p : '';
+const sto = (path, method, body, type) => { const k = env('SUPABASE_SERVICE_ROLE_KEY'); return fetch(STO + path, { method, signal: AbortSignal.timeout(20000), headers: { apikey: k, authorization: 'Bearer ' + k, 'content-type': type || 'application/json', 'cache-control': 'max-age=31536000' }, body }); };
+async function saveImg(b64) {
+  const d = Buffer.from(String(b64), 'base64'); if (d.length < 100 || d[0] !== 0xff || d[1] !== 0xd8 || d[2] !== 0xff) throw new Bad('Esa foto no se pudo leer. Prueba con otra.'); if (d.length > 15e5) throw new Bad('La foto pesa demasiado.', 413);
+  const p = crypto.randomBytes(16).toString('hex') + '.jpg', up = () => sto('/object/muro/' + p, 'POST', d, 'image/jpeg'); let r = await up();
+  if (!r.ok) { await r.text(); const c = await sto('/bucket', 'POST', JSON.stringify({ id: 'muro', name: 'muro', public: true, file_size_limit: 2e6, allowed_mime_types: ['image/jpeg'] })); await c.text(); r = await up(); }
+  const m = await r.text(); if (!r.ok) { console.error('foto:', r.status, m); throw new Bad('No pudimos guardar la foto. Intenta de nuevo.', 502); } return p;
+}
+const dropImgs = l => { l = l.filter(Boolean); if (l.length) bg(sto('/object/muro', 'DELETE', JSON.stringify({ prefixes: l })).then(r => r.text())); };
 const short = n => { const p = n.trim().split(/\s+/); return p[0] + (p[1] ? ' ' + p[1][0].toUpperCase() + '.' : ''); };
-const postOut = (p, me) => ({ id: p.id, kind: p.kind, body: p.body, at: p.at, status: p.status, mine: p.member === me.id, name: p.anon ? 'Un Portador' : short(p.name), band: !p.anon && p.role === 'admin', reacts: p.r, comments: p.c, reacted: !!p.me });
-const POSTQ = `SELECT p.*,m.name,m.role,(SELECT count(*) FROM reacts WHERE post=p.id) r,(SELECT count(*) FROM comments WHERE post=p.id AND status='ok') c,(SELECT 1 FROM reacts WHERE post=p.id AND member=?) me FROM posts p JOIN members m ON m.id=p.member `;
+const postOut = (p, me) => ({ id: p.id, kind: p.kind, body: p.body, at: p.at, status: p.status, mine: p.member === me.id, name: p.anon ? 'Un Portador' : short(p.name), band: !p.anon && p.role === 'admin', avatar: p.anon ? '' : imgUrl(p.avatar), img: imgUrl(p.img), reacts: p.r, comments: p.c, reacted: !!p.me });
+const POSTQ = `SELECT p.*,m.name,m.role,m.avatar,(SELECT count(*) FROM reacts WHERE post=p.id) r,(SELECT count(*) FROM comments WHERE post=p.id AND status='ok') c,(SELECT 1 FROM reacts WHERE post=p.id AND member=?) me FROM posts p JOIN members m ON m.id=p.member `;
 const seePost = async (id, me) => { const p = await one('SELECT * FROM posts WHERE id=?', +id || 0); if (!p || (p.status !== 'ok' && me.role !== 'admin')) throw new Bad('Esa publicación ya no está.', 404); return p; };
 const giftOut = g => ({ id: g.id, title: g.title, body: g.body, url: g.url, has: !!g.url });
 const MEMBER = {
   async boot(b, x) {
-    const me = x.me; return { me: { name: me.name, email: me.email, role: me.role, mail: !!me.mail }, whatsapp: await get('whatsapp'), video: await get('video'), review: await get('review') === '1',
+    const me = x.me; return { me: { name: me.name, email: me.email, role: me.role, mail: !!me.mail, avatar: imgUrl(me.avatar) }, whatsapp: await get('whatsapp'), video: await get('video'), review: await get('review') === '1',
       lessons: await all('SELECT * FROM lessons ORDER BY pos,id'), done: (await all('SELECT lesson FROM progress WHERE member=?', me.id)).map(r => r.lesson), gifts: (await all('SELECT * FROM gifts ORDER BY pos,id')).map(giftOut),
       media: await all('SELECT * FROM media ORDER BY pos,id DESC'), events: await all('SELECT * FROM events WHERE date>=? ORDER BY date,time', me.role === 'admin' ? '0' : today()), today: today(), members: (await one('SELECT count(*) n FROM members WHERE verified IS NOT NULL')).n,
       todo: me.role === 'admin' ? await modCount() : 0 };
@@ -285,20 +296,21 @@ const MEMBER = {
   async done(b, x) { if (!await one('SELECT 1 x FROM lessons WHERE id=?', +b.id || 0)) throw new Bad('Esa lección ya no está.', 404); b.on ? await run('INSERT INTO progress VALUES(?,?,?) ON CONFLICT DO NOTHING', x.me.id, +b.id, now()) : await run('DELETE FROM progress WHERE member=? AND lesson=?', x.me.id, +b.id); return {}; },
   async posts(b, x) { const k = ['oracion', 'testimonio', 'charla'].includes(b.kind) ? b.kind : ''; return { posts: (await all(POSTQ + "WHERE (p.status='ok' OR (p.status='pend' AND p.member=?)) AND (?::text='' OR p.kind=?) AND p.id<? ORDER BY p.id DESC LIMIT 20", x.me.id, x.me.id, k, k, +b.before || 9e15)).map(p => postOut(p, x.me)) }; },
   async post(b, x) {
-    await limit('po' + x.me.id, 8, 36e5); const kind = ['oracion', 'testimonio', 'charla'].includes(b.kind) ? b.kind : 'charla', body = txt(b.body, 1500, 'el mensaje');
-    const st = await get('review') === '1' && x.me.role !== 'admin' ? 'pend' : 'ok'; await run('INSERT INTO posts(member,kind,anon,body,status,at) VALUES(?,?,?,?,?,?)', x.me.id, kind, b.anon ? 1 : 0, body, st, now()); return { status: st };
+    await limit('po' + x.me.id, 8, 36e5); const kind = ['oracion', 'testimonio', 'charla'].includes(b.kind) ? b.kind : 'charla', body = txt(b.body, 1500, b.img ? '' : 'el mensaje'), img = b.img ? await saveImg(b.img) : '';
+    const st = await get('review') === '1' && x.me.role !== 'admin' ? 'pend' : 'ok'; await run('INSERT INTO posts(member,kind,anon,body,status,at,img) VALUES(?,?,?,?,?,?,?)', x.me.id, kind, b.anon ? 1 : 0, body, st, now(), img); return { status: st };
   },
-  async delpost(b, x) { await run('DELETE FROM posts WHERE id=? AND member=?', +b.id || 0, x.me.id); return {}; },
+  async delpost(b, x) { dropImgs((await run('DELETE FROM posts WHERE id=? AND member=? RETURNING img', +b.id || 0, x.me.id)).map(p => p.img)); return {}; },
   async react(b, x) { const p = await seePost(b.id, x.me); b.on ? await run('INSERT INTO reacts VALUES(?,?) ON CONFLICT DO NOTHING', p.id, x.me.id) : await run('DELETE FROM reacts WHERE post=? AND member=?', p.id, x.me.id); return {}; },
-  async comments(b, x) { const p = await seePost(b.id, x.me); return { comments: (await all("SELECT c.*,m.name,m.role FROM comments c JOIN members m ON m.id=c.member WHERE c.post=? AND c.status='ok' ORDER BY c.id LIMIT 200", p.id)).map(c => ({ id: c.id, body: c.body, at: c.at, name: p.anon && c.member === p.member ? 'Un Portador' : short(c.name), band: c.role === 'admin' && !(p.anon && c.member === p.member), mine: c.member === x.me.id })) }; },
+  async comments(b, x) { const p = await seePost(b.id, x.me); return { comments: (await all("SELECT c.*,m.name,m.role,m.avatar FROM comments c JOIN members m ON m.id=c.member WHERE c.post=? AND c.status='ok' ORDER BY c.id LIMIT 200", p.id)).map(c => ({ id: c.id, body: c.body, at: c.at, name: p.anon && c.member === p.member ? 'Un Portador' : short(c.name), avatar: p.anon && c.member === p.member ? '' : imgUrl(c.avatar), band: c.role === 'admin' && !(p.anon && c.member === p.member), mine: c.member === x.me.id })) }; },
   async comment(b, x) { await limit('co' + x.me.id, 30, 36e5); const p = await seePost(b.id, x.me), body = txt(b.body, 600, 'el comentario'); if (x.me.role !== 'admin' && await get('review') === '1' && /https?:|www\./i.test(body)) throw new Bad('Los comentarios no pueden llevar enlaces.'); await run('INSERT INTO comments(post,member,body,at) VALUES(?,?,?,?)', p.id, x.me.id, body, now()); return {}; },
   async delcomment(b, x) { await run('DELETE FROM comments WHERE id=? AND member=?', +b.id || 0, x.me.id); return {}; },
   async report(b, x) { const t = b.type === 'comment' ? 'comment' : 'post'; if (!await one(`SELECT 1 x FROM ${t}s WHERE id=?`, +b.id || 0)) throw new Bad('Ya no está.', 404); await run('INSERT INTO reports VALUES(?,?,?,?) ON CONFLICT DO NOTHING', t, +b.id, x.me.id, now()); return {}; },
   async profile(b, x) { await run('UPDATE members SET name=?,mail=? WHERE id=?', txt(b.name, 60, 'tu nombre'), b.mail ? 1 : 0, x.me.id); return {}; },
+  async avatar(b, x) { await limit('av' + x.me.id, 10, 36e5); const p = b.img ? await saveImg(b.img) : ''; await run('UPDATE members SET avatar=? WHERE id=?', p, x.me.id); dropImgs([x.me.avatar]); return { avatar: imgUrl(p) }; },
   async leave(b, x) { if (b.sure !== true) throw new Bad('Confirma primero.'); if (x.me.role === 'admin') throw new Bad('Una cuenta de administrador no se borra desde aquí.'); await dropMember(x.me.id); return {}; },
   async logout(b, x) { await run('DELETE FROM sessions WHERE hash=?', x.me.hash); return {}; }
 };
-const dropMember = async id => { await run('DELETE FROM codes WHERE email=(SELECT email FROM members WHERE id=?)', id); await run('DELETE FROM members WHERE id=?', id); };
+const dropMember = async id => { dropImgs((await all('SELECT img i FROM posts WHERE member=? UNION ALL SELECT avatar FROM members WHERE id=?', id, id)).map(r => r.i)); await run('DELETE FROM codes WHERE email=(SELECT email FROM members WHERE id=?)', id); await run('DELETE FROM members WHERE id=?', id); };
 const modCount = async () => (await one("SELECT (SELECT count(*) FROM posts WHERE status='pend')+(SELECT count(DISTINCT type||target) FROM reports) n")).n;
 const TABLES = { lessons: { area: 20, title: 120, body: 6000, ref: 80, challenge: 400, video: 300, pos: 'n' }, gifts: { title: 120, body: 400, url: 400, pos: 'n' }, media: { title: 120, body: 300, url: 400, pos: 'n' }, events: { title: 120, date: 10, time: 5, place: 160, body: 600, url: 400 } };
 const ADMIN = {
@@ -307,8 +319,8 @@ const ADMIN = {
   async members(b) { const q = '%' + String(b.q || '').replace(/[%_]/g, '') + '%'; return { members: await all('SELECT m.id,m.name,m.email,m.role,m.created,m.verified,m.seen,m.mail,m.blocked,m.src,(SELECT count(*) FROM progress WHERE member=m.id) done FROM members m WHERE m.name ILIKE ? OR m.email ILIKE ? ORDER BY m.id DESC LIMIT 200', q, q) }; },
   async member(b, x) { const m = await one('SELECT * FROM members WHERE id=?', +b.id || 0); if (!m) throw new Bad('No existe.', 404); if (m.id === x.me.id || ADMINS.includes(m.email)) throw new Bad('Esta cuenta principal no se cambia desde aquí.');
     if (b.act === 'del') await dropMember(m.id); else if (b.act === 'block') { await run('UPDATE members SET blocked=1 WHERE id=?', m.id); await run('DELETE FROM sessions WHERE member=?', m.id); } else if (b.act === 'unblock') await run('UPDATE members SET blocked=0 WHERE id=?', m.id); else if (b.act === 'admin' || b.act === 'member') await run('UPDATE members SET role=? WHERE id=?', b.act, m.id); return {}; },
-  async mod() { return { pend: await all("SELECT p.id,p.kind,p.body,p.at,p.anon,m.name,m.id member FROM posts p JOIN members m ON m.id=p.member WHERE p.status='pend' ORDER BY p.id"), rep: (await Promise.all((await all('SELECT type,target id,count(*) n FROM reports GROUP BY type,target')).map(async r => ({ ...r, ...await one(`SELECT t.body,t.at,m.name FROM ${r.type === 'post' ? 'posts' : 'comments'} t JOIN members m ON m.id=t.member WHERE t.id=?`, r.id) })))).filter(r => r.body) }; },
-  async modact(b) { const t = b.type === 'comment' ? 'comment' : 'post', id = +b.id || 0; if (b.act === 'ok') { if (t === 'post') await run("UPDATE posts SET status='ok' WHERE id=?", id); } else if (b.act === 'del') await run(`DELETE FROM ${t}s WHERE id=?`, id); else throw new Bad('Acción desconocida'); await run('DELETE FROM reports WHERE type=? AND target=?', t, id); await run("DELETE FROM reports WHERE (type='post' AND target NOT IN (SELECT id FROM posts)) OR (type='comment' AND target NOT IN (SELECT id FROM comments))"); return {}; },
+  async mod() { return { pend: (await all("SELECT p.id,p.kind,p.body,p.img,p.at,p.anon,m.name,m.id member FROM posts p JOIN members m ON m.id=p.member WHERE p.status='pend' ORDER BY p.id")).map(p => ({ ...p, img: imgUrl(p.img) })), rep: (await Promise.all((await all('SELECT type,target id,count(*) n FROM reports GROUP BY type,target')).map(async r => ({ ...r, ...await one(`SELECT t.body,${r.type === 'post' ? 't.img' : "''"} img,t.at,m.name FROM ${r.type === 'post' ? 'posts' : 'comments'} t JOIN members m ON m.id=t.member WHERE t.id=?`, r.id) })))).filter(r => r.at).map(r => ({ ...r, img: imgUrl(r.img) })) }; },
+  async modact(b) { const t = b.type === 'comment' ? 'comment' : 'post', id = +b.id || 0; if (b.act === 'ok') { if (t === 'post') await run("UPDATE posts SET status='ok' WHERE id=?", id); } else if (b.act === 'del') dropImgs((await run(`DELETE FROM ${t}s WHERE id=? RETURNING *`, id)).map(p => p.img)); else throw new Bad('Acción desconocida'); await run('DELETE FROM reports WHERE type=? AND target=?', t, id); await run("DELETE FROM reports WHERE (type='post' AND target NOT IN (SELECT id FROM posts)) OR (type='comment' AND target NOT IN (SELECT id FROM comments))"); return {}; },
   async save(b) {
     const T = Object.hasOwn(TABLES, b.table) && TABLES[b.table]; if (!T) throw new Bad('Tabla desconocida'); const r = b.row || {}, v = {};
     for (const [k, t] of Object.entries(T)) v[k] = t === 'n' ? Math.trunc(+r[k]) || 0 : txt(r[k], t, k === 'title' ? 'el título' : '');
@@ -379,7 +391,7 @@ Deno.serve(async req => {
     if (n === 'baja') { const id = u.searchParams.get('m'); if (!/^\d{1,15}$/.test(id || '') || !okUnsub(id, u.searchParams.get('t'))) throw new Bad('Este enlace no es válido. Ábrelo directamente desde el correo.'); await run('UPDATE members SET mail=0 WHERE id=?', +id); return json(200, {}); }
     if (o && !ORIGINS.includes(o)) throw new Bad('Origen no permitido', 403);
     if (!/^application\/json/.test(req.headers.get('content-type') || '')) throw new Bad('Formato no permitido', 415);
-    const raw = await req.text(); if (raw.length > 1e5) throw new Bad('El mensaje es muy largo.', 413); let b; try { b = JSON.parse(raw || '{}'); } catch { throw new Bad('Formato no válido'); } if (!b || typeof b !== 'object') throw new Bad('Formato no válido');
+    const raw = await req.text(); if (raw.length > (n === 'post' || n === 'avatar' ? 22e5 : 1e5)) throw new Bad('El mensaje es muy largo.', 413); let b; try { b = JSON.parse(raw || '{}'); } catch { throw new Bad('Formato no válido'); } if (!b || typeof b !== 'object') throw new Bad('Formato no válido');
     if (n === 'tick') { if (b.s !== sha('tick' + SECRET)) throw new Bad('Sin permiso', 403); bg(tick()); return json(200, {}); }
     const x = { ip: (req.headers.get('cf-connecting-ip') || req.headers.get('x-forwarded-for') || '').split(',')[0].trim(), me: await who(req) };
     const adm = n.startsWith('a/'), k = adm ? n.slice(2) : n, F = adm ? ADMIN : Object.hasOwn(PUBLIC, k) ? PUBLIC : MEMBER; if (!Object.hasOwn(F, k)) throw new Bad('No encontrado', 404);
