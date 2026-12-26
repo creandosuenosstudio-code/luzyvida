@@ -235,6 +235,7 @@ async function sendCode(email) {
   try { await mail(email, c + ' es tu código de Luz y Vida', mailHtml(`Tu código para entrar es:\n\n${c}\n\nVence en 15 minutos. Si no lo pediste, ignora este correo.`)); }
   catch (e) { console.error('código:', e.message); if (ADMINS.includes(email)) console.log('Código de administrador para ' + email + ': ' + c); throw new Bad('No pudimos enviar el código. Intenta de nuevo en un momento.', 502); }
 }
+async function open(id) { const t = crypto.randomBytes(32).toString('hex'); await run('INSERT INTO sessions VALUES(?,?,?)', sha(t), id, now() + 365 * DAY); return t; }
 async function who(req) {
   const t = /^Bearer ([a-f0-9]{64})$/.exec(req.headers.get('authorization') || ''); if (!t) return null;
   const s = await one('SELECT m.*,s.hash FROM sessions s JOIN members m ON m.id=s.member WHERE s.hash=? AND s.exp>?', sha(t[1]), now());
@@ -246,10 +247,11 @@ const PUBLIC = {
     const email = cleanMail(b.email), name = txt(b.name, 60, 'tu nombre'); if (/[<>]|https?:/i.test(name)) throw new Bad('Escribe solo tu nombre.');
     if (b.accept !== true) throw new Bad('Para registrarte necesitas aceptar la política de datos.');
     await limit('ip' + x.ip, 40, 36e5); await limit('em' + email, 4, 9e5);
-    const m = await one('SELECT * FROM members WHERE email=?', email);
-    if (!m) await run('INSERT INTO members(email,name,role,created,consent,src) VALUES(?,?,?,?,?,?)', email, name, ADMINS.includes(email) ? 'admin' : 'member', now(), now(), txt(b.src, 80));
-    else if (!m.verified) await run('UPDATE members SET name=?,consent=? WHERE id=?', name, now(), m.id);
-    if (!m?.blocked) await sendCode(email); return {};
+    const admin = ADMINS.includes(email), v = admin ? null : now();
+    // Correo nuevo: entra de una vez, sin código. Si ya existe (o es administrador), pide el código para que nadie entre a una cuenta ajena.
+    const m = await one("INSERT INTO members(email,name,role,created,consent,src,verified,seen) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(email) DO UPDATE SET name=excluded.name,consent=excluded.consent,verified=excluded.verified,seen=excluded.seen WHERE members.verified IS NULL AND members.blocked=0 RETURNING *", email, name, admin ? 'admin' : 'member', now(), now(), txt(b.src, 80), v, v);
+    if (m && !admin) { bg(welcome(m)); return { isNew: true, token: await open(m.id) }; }
+    const e = m || await one('SELECT * FROM members WHERE email=?', email); if (!e.blocked) await sendCode(email); return { code: true };
   },
   async login(b, x) {
     const email = cleanMail(b.email); await limit('ip' + x.ip, 40, 36e5); await limit('em' + email, 4, 9e5);
@@ -261,7 +263,7 @@ const PUBLIC = {
     if (!crypto.timingSafeEqual(Buffer.from(c.hash), Buffer.from(codeHash(email, code)))) throw new Bad('El código no coincide. Revísalo e intenta de nuevo.');
     await run('DELETE FROM codes WHERE email=?', email); const m = await one('SELECT * FROM members WHERE email=?', email); if (!m || m.blocked) throw new Bad('Esta cuenta no puede entrar.', 403);
     const isNew = !m.verified; await run('UPDATE members SET verified=coalesce(verified,?::bigint),seen=?,role=? WHERE id=?', now(), now(), ADMINS.includes(email) ? 'admin' : m.role, m.id);
-    const t = crypto.randomBytes(32).toString('hex'); await run('INSERT INTO sessions VALUES(?,?,?)', sha(t), m.id, now() + 90 * DAY);
+    const t = await open(m.id);
     if (isNew) bg(welcome(m)); bg(clean()); return { isNew, token: t };
   }
 };
