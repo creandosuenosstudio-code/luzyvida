@@ -174,12 +174,13 @@ ALTER TABLE lyv.members ADD COLUMN IF NOT EXISTS avatar TEXT DEFAULT ''; ALTER T
 ALTER TABLE lyv.members ADD COLUMN IF NOT EXISTS city TEXT DEFAULT '', ADD COLUMN IF NOT EXISTS region TEXT DEFAULT '', ADD COLUMN IF NOT EXISTS country TEXT DEFAULT '';
 CREATE TABLE IF NOT EXISTS lyv.tests(id BIGSERIAL PRIMARY KEY, member BIGINT REFERENCES lyv.members(id) ON DELETE CASCADE, at BIGINT, s0 INT, s1 INT, s2 INT, s3 INT, s4 INT);
 CREATE TABLE IF NOT EXISTS lyv.contacts(id BIGSERIAL PRIMARY KEY, member BIGINT REFERENCES lyv.members(id) ON DELETE CASCADE, kind TEXT, org TEXT, city TEXT, date TEXT, phone TEXT, body TEXT, status TEXT DEFAULT 'nueva', at BIGINT);
+CREATE TABLE IF NOT EXISTS lyv.plan(k TEXT PRIMARY KEY, v TEXT NOT NULL, at BIGINT NOT NULL);
 ALTER TABLE lyv.members ADD COLUMN IF NOT EXISTS num INT; CREATE UNIQUE INDEX IF NOT EXISTS members_num ON lyv.members(num);
 UPDATE lyv.members m SET num=x.n+(SELECT coalesce(max(num),0) FROM lyv.members) FROM (SELECT id,row_number() OVER (ORDER BY verified,id) n FROM lyv.members WHERE verified IS NOT NULL AND num IS NULL) x WHERE m.id=x.id;`;
 let SECRET = '';
 async function init() {
   if (SECRET) return;
-  if (!(await sql.unsafe("SELECT 1 FROM information_schema.columns WHERE table_schema='lyv' AND table_name='contacts' AND column_name='id'")).length || !await get('secret')) await sql.begin(async t => {
+  if (!(await sql.unsafe("SELECT 1 FROM information_schema.columns WHERE table_schema='lyv' AND table_name='plan' AND column_name='k'")).length || !await get('secret')) await sql.begin(async t => {
     await t.unsafe('SELECT pg_advisory_xact_lock(7312026)'); await t.unsafe(SCHEMA);
     if ((await t.unsafe("SELECT 1 FROM lyv.settings WHERE k='secret'")).length) return;
     for (const [k, v] of Object.entries({ whatsapp: 'https://chat.whatsapp.com/JrhT009rrjaJWRWdSAFcEL', video: 'https://vimeo.com/1220939175', review: '1', daily: '200', mailName: 'Luz y Vida Music', mailFrom: 'hola@luzyvidamusic.com', secret: crypto.randomBytes(32).toString('hex') })) await t.unsafe('INSERT INTO lyv.settings VALUES($1,$2)', [k, v]);
@@ -404,6 +405,14 @@ ADMIN.findel = async b => {
   if (!Object.hasOwn(FIN, b.t)) throw new Bad('Tabla desconocida'); const id = +b.id || 0;
   if (b.t === 'debt' && await one('SELECT 1 x FROM fin_mov WHERE tag=?', 'd:' + id)) throw new Bad('Esta deuda tiene abonos registrados. Borra primero esos movimientos.');
   await run(`DELETE FROM ${FIN[b.t]} WHERE id=?`, id); return {};
+};
+// ---------- estrategia: semanas (w2027-01-04) y capítulos (s01). «at» evita que dos personas se pisen los cambios.
+ADMIN.plan = async () => ({ today: today(), rows: (await all('SELECT k,v,at FROM plan ORDER BY k')).map(r => ({ k: r.k, at: r.at, v: JSON.parse(r.v) })) });
+ADMIN.plansave = async b => {
+  const k = String(b.k || ''), old = +b.at || 0, at = Math.max(now(), old + 1); if (!/^(w\d{4}-\d\d-\d\d|s\d\d)$/.test(k) || !b.v || typeof b.v !== 'object' || Array.isArray(b.v)) throw new Bad('Formato no válido');
+  const v = JSON.stringify(b.v); if (v.length > 3e4) throw new Bad('Es demasiado texto para guardarlo aquí.');
+  const r = old ? await one('UPDATE plan SET v=?,at=? WHERE k=? AND at=? RETURNING at', v, at, k, old) : await one('INSERT INTO plan(k,v,at) VALUES(?,?,?) ON CONFLICT(k) DO NOTHING RETURNING at', k, v, at);
+  if (!r) throw new Bad('Alguien más acaba de cambiar esto. Ya te muestro lo último; intenta de nuevo.', 409); return { at };
 };
 // ---------- HTTP
 const cors = o => ({ 'access-control-allow-origin': ORIGINS.includes(o) ? o : ORIGINS[0], vary: 'Origin', 'access-control-allow-headers': 'authorization, content-type', 'access-control-allow-methods': 'POST, OPTIONS', 'access-control-max-age': '86400', 'cache-control': 'no-store' });
