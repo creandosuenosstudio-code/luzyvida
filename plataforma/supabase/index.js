@@ -174,7 +174,7 @@ ALTER TABLE lyv.members ADD COLUMN IF NOT EXISTS avatar TEXT DEFAULT ''; ALTER T
 ALTER TABLE lyv.members ADD COLUMN IF NOT EXISTS city TEXT DEFAULT '', ADD COLUMN IF NOT EXISTS region TEXT DEFAULT '', ADD COLUMN IF NOT EXISTS country TEXT DEFAULT '';
 CREATE TABLE IF NOT EXISTS lyv.tests(id BIGSERIAL PRIMARY KEY, member BIGINT REFERENCES lyv.members(id) ON DELETE CASCADE, at BIGINT, s0 INT, s1 INT, s2 INT, s3 INT, s4 INT);
 CREATE TABLE IF NOT EXISTS lyv.contacts(id BIGSERIAL PRIMARY KEY, member BIGINT REFERENCES lyv.members(id) ON DELETE CASCADE, kind TEXT, org TEXT, city TEXT, date TEXT, phone TEXT, body TEXT, status TEXT DEFAULT 'nueva', at BIGINT);
-ALTER TABLE lyv.tests ADD COLUMN IF NOT EXISTS v INT DEFAULT 1, ADD COLUMN IF NOT EXISTS ev TEXT DEFAULT '';
+ALTER TABLE lyv.tests ADD COLUMN IF NOT EXISTS v INT DEFAULT 1, ADD COLUMN IF NOT EXISTS ev TEXT DEFAULT '', ADD COLUMN IF NOT EXISTS ck TEXT;
 CREATE TABLE IF NOT EXISTS lyv.tvid(id BIGSERIAL PRIMARY KEY, at BIGINT, name TEXT, pred INT, rel TEXT, grp TEXT, s TEXT, s2 TEXT);
 CREATE TABLE IF NOT EXISTS lyv.plan(k TEXT PRIMARY KEY, v TEXT NOT NULL, at BIGINT NOT NULL);
 ALTER TABLE lyv.members ADD COLUMN IF NOT EXISTS num INT; CREATE UNIQUE INDEX IF NOT EXISTS members_num ON lyv.members(num);
@@ -182,7 +182,7 @@ UPDATE lyv.members m SET num=x.n+(SELECT coalesce(max(num),0) FROM lyv.members) 
 let SECRET = '';
 async function init() {
   if (SECRET) return;
-  if (!(await sql.unsafe("SELECT 1 FROM information_schema.columns WHERE table_schema='lyv' AND table_name='tvid' AND column_name='s2'")).length || !await get('secret')) await sql.begin(async t => {
+  if (!(await sql.unsafe("SELECT 1 FROM information_schema.columns WHERE table_schema='lyv' AND table_name='tests' AND column_name='ck'")).length || !await get('secret')) await sql.begin(async t => {
     await t.unsafe('SELECT pg_advisory_xact_lock(7312026)'); await t.unsafe(SCHEMA);
     if ((await t.unsafe("SELECT 1 FROM lyv.settings WHERE k='secret'")).length) return;
     for (const [k, v] of Object.entries({ whatsapp: 'https://chat.whatsapp.com/JrhT009rrjaJWRWdSAFcEL', video: 'https://vimeo.com/1220939175', review: '1', daily: '200', mailName: 'Luz y Vida Music', mailFrom: 'hola@luzyvidamusic.com', secret: crypto.randomBytes(32).toString('hex') })) await t.unsafe('INSERT INTO lyv.settings VALUES($1,$2)', [k, v]);
@@ -258,7 +258,14 @@ async function who(req) {
   if (!s || s.blocked) return null; if (now() - (s.seen || 0) > 36e5) await run('UPDATE members SET seen=? WHERE id=?', now(), s.id); return s;
 }
 // ---------- API
+// 28 respuestas de 0 a 3 (la 10, índice 9, puede ser -1: no aplica). Solo se guarda el porcentaje de cada área.
+function porArea(r) {
+  const P = [0, 4, 10, 16, 22, 28]; if (!Array.isArray(r) || r.length !== 28 || !r.every((v, i) => Number.isInteger(v) && v <= 3 && v >= (i === 9 ? -1 : 0))) throw new Bad(Array.isArray(r) && r.length === 15 ? 'El test cambió. Actualiza la página para hacer el nuevo.' : 'Falta responder alguna pregunta.');
+  return [0, 1, 2, 3, 4].map(i => { const l = r.slice(P[i], P[i + 1]).filter(v => v >= 0); return Math.round(l.reduce((a, c) => a + c, 0) / (l.length * 3) * 100); });
+}
 const PUBLIC = {
+  // Test sin registro: se guarda sin nombre ni correo. Con «ck» se reemplaza si la persona se registra después.
+  async testanon(b, x) { const s = porArea(b.r); await limit('ta' + x.ip, 400, 36e5); const ck = crypto.randomBytes(16).toString('hex'); await run('INSERT INTO tests(at,s0,s1,s2,s3,s4,v,ev,ck) VALUES(?,?,?,?,?,?,2,?,?)', now(), ...s, txt(b.ev, 50), ck); return { ck }; },
   async start(b, x) {
     const email = cleanMail(b.email), name = txt(b.name, 60, 'tu nombre'); if (/[<>]|https?:/i.test(name)) throw new Bad('Escribe solo tu nombre.');
     if (b.accept !== true) throw new Bad('Para registrarte necesitas aceptar la política de datos.');
@@ -325,8 +332,7 @@ const MEMBER = {
   async near(b, x) { const m = x.me, W = 'FROM members WHERE verified IS NOT NULL AND blocked=0 AND country=? AND id<>?', C = ' AND lower(city)=lower(?) AND region=?'; if (!m.country) return { city: 0, country: 0, people: [] };
     return { city: (await one('SELECT count(*) n ' + W + C, m.country, m.id, m.city, m.region)).n, country: (await one('SELECT count(*) n ' + W, m.country, m.id)).n, people: (await all(`SELECT name,avatar,city,(lower(city)=lower(?) AND region=?) c ${W} ORDER BY c DESC,seen DESC LIMIT 24`, m.city, m.region, m.country, m.id)).map(p => ({ name: short(p.name), avatar: imgUrl(p.avatar), city: p.city, same: p.c })) }; },
   // Test del cristiano integral: 15 respuestas de 0 a 3, tres por área. Solo se guarda el resultado de cada área.
-  // 28 respuestas de 0 a 3 (la 10, índice 9, puede ser -1: no aplica). Solo se guarda el porcentaje de cada área.
-  async test(b, x) { const r = b.r, P = [0, 4, 10, 16, 22, 28]; if (!Array.isArray(r) || r.length !== 28 || !r.every((v, i) => Number.isInteger(v) && v <= 3 && v >= (i === 9 ? -1 : 0))) throw new Bad(Array.isArray(r) && r.length === 15 ? 'El test cambió. Actualiza la página para hacer el nuevo.' : 'Falta responder alguna pregunta.'); await limit('te' + x.me.id, 10, 36e5); const s = [0, 1, 2, 3, 4].map(i => { const l = r.slice(P[i], P[i + 1]).filter(v => v >= 0); return Math.round(l.reduce((a, c) => a + c, 0) / (l.length * 3) * 100); }); await run('INSERT INTO tests(member,at,s0,s1,s2,s3,s4,v,ev) VALUES(?,?,?,?,?,?,?,2,?)', x.me.id, now(), ...s, txt(b.ev, 50)); return {}; },
+  async test(b, x) { const s = porArea(b.r); await limit('te' + x.me.id, 10, 36e5); if (b.ck) await run('DELETE FROM tests WHERE ck=? AND member IS NULL', String(b.ck)); await run('INSERT INTO tests(member,at,s0,s1,s2,s3,s4,v,ev) VALUES(?,?,?,?,?,?,?,2,?)', x.me.id, now(), ...s, txt(b.ev, 50)); return {}; },
   async contact(b, x) {
     const kind = Object.hasOwn(INVITA, b.kind) ? b.kind : 'otro', org = txt(b.org, 120), city = txt(b.city, 120), body = txt(b.body, 1500, 'el mensaje'), date = b.date || '', phone = String(b.phone || '').replace(/[^\d+]/g, '');
     if (date && !goodDate(date)) throw new Bad('Revisa la fecha.'); if (!/^\+\d{8,15}$/.test(phone)) throw new Bad('Escribe tu WhatsApp con el código de país, por ejemplo +57 300 123 4567.'); await limit('in' + x.me.id, 5, 36e5);
@@ -342,7 +348,7 @@ const invCount = async () => (await one("SELECT count(*) n FROM contacts WHERE s
 const modCount = async () => (await one("SELECT (SELECT count(*) FROM posts WHERE status='pend')+(SELECT count(DISTINCT type||target) FROM reports) n")).n;
 const TABLES = { lessons: { area: 20, title: 120, body: 6000, ref: 80, challenge: 400, video: 300, pos: 'n' }, gifts: { title: 120, body: 400, url: 400, pos: 'n' }, media: { title: 120, body: 300, url: 400, pos: 'n' }, events: { title: 120, date: 10, time: 5, place: 160, body: 600, url: 400 } };
 const ADMIN = {
-  async stats() { const c = async q => (await one(q)).n, V = 'FROM members WHERE verified IS NOT NULL'; return { total: await c('SELECT count(*) n ' + V), week: await c(`SELECT count(*) n ${V} AND verified>${now() - 7 * DAY}`), active: await c(`SELECT count(*) n ${V} AND seen>${now() - 7 * DAY}`), mail: await c(`SELECT count(*) n ${V} AND mail=1 AND blocked=0`), pending: await c('SELECT count(*) n FROM members WHERE verified IS NULL'), started: await c('SELECT count(DISTINCT member) n FROM progress'), issued: await c('SELECT coalesce(max(num),0) n FROM members'), test: await one('SELECT count(*) n,round(avg(s0))::int s0,round(avg(s1))::int s1,round(avg(s2))::int s2,round(avg(s3))::int s3,round(avg(s4))::int s4 FROM (SELECT DISTINCT ON (member) * FROM tests WHERE v=2 ORDER BY member,id DESC) t'), noplace: await c(`SELECT count(*) n ${V} AND country=''`), countries: await all(`SELECT country,count(*) n ${V} AND country<>'' GROUP BY 1 ORDER BY 2 DESC,1`), cities: await all(`SELECT city,region,country,count(*) n ${V} AND country<>'' GROUP BY 1,2,3 ORDER BY 4 DESC,1 LIMIT 100`),
+  async stats() { const c = async q => (await one(q)).n, V = 'FROM members WHERE verified IS NOT NULL'; return { total: await c('SELECT count(*) n ' + V), week: await c(`SELECT count(*) n ${V} AND verified>${now() - 7 * DAY}`), active: await c(`SELECT count(*) n ${V} AND seen>${now() - 7 * DAY}`), mail: await c(`SELECT count(*) n ${V} AND mail=1 AND blocked=0`), pending: await c('SELECT count(*) n FROM members WHERE verified IS NULL'), started: await c('SELECT count(DISTINCT member) n FROM progress'), issued: await c('SELECT coalesce(max(num),0) n FROM members'), test: await one('SELECT count(*) n,round(avg(s0))::int s0,round(avg(s1))::int s1,round(avg(s2))::int s2,round(avg(s3))::int s3,round(avg(s4))::int s4 FROM (SELECT DISTINCT ON (coalesce(member,-id)) * FROM tests WHERE v=2 ORDER BY coalesce(member,-id),id DESC) t'), noplace: await c(`SELECT count(*) n ${V} AND country=''`), countries: await all(`SELECT country,count(*) n ${V} AND country<>'' GROUP BY 1 ORDER BY 2 DESC,1`), cities: await all(`SELECT city,region,country,count(*) n ${V} AND country<>'' GROUP BY 1,2,3 ORDER BY 4 DESC,1 LIMIT 100`),
     days: await Promise.all(Array.from({ length: 14 }, async (_, i) => { const a = dayStart() - (13 - i) * DAY; return { d: new Date(a).toISOString().slice(0, 10), n: (await one('SELECT count(*) n FROM members WHERE verified>=? AND verified<?', a, a + DAY)).n }; })) }; },
   async members(b) { const q = '%' + String(b.q || '').replace(/[%_]/g, '') + '%'; return { members: await all('SELECT m.id,m.name,m.email,m.role,m.created,m.verified,m.seen,m.mail,m.blocked,m.src,m.city,m.country,m.num,(SELECT count(*) FROM progress WHERE member=m.id) done FROM members m WHERE m.name ILIKE ? OR m.email ILIKE ? OR m.city ILIKE ? OR m.num::text=? ORDER BY m.id DESC LIMIT 200', q, q, q, String(b.q || '').replace(/\D/g, '') || '-') }; },
   async member(b, x) { const m = await one('SELECT * FROM members WHERE id=?', +b.id || 0); if (!m) throw new Bad('No existe.', 404); if (m.id === x.me.id || ADMINS.includes(m.email)) throw new Bad('Esta cuenta principal no se cambia desde aquí.');
@@ -411,7 +417,7 @@ ADMIN.findel = async b => {
 };
 // ---------- test: eventos y Modo video (el promedio de un evento solo sale desde 5 personas)
 const pct5 = s => { if (!Array.isArray(s) || s.length !== 5 || !s.every(v => Number.isInteger(v) && v >= 0 && v <= 100)) throw new Bad('Falta el resultado.'); return JSON.stringify(s); };
-ADMIN.tvid = async () => ({ evs: (await all("SELECT ev,count(*) n,round(avg(s0))::int s0,round(avg(s1))::int s1,round(avg(s2))::int s2,round(avg(s3))::int s3,round(avg(s4))::int s4 FROM (SELECT DISTINCT ON (member,ev) * FROM tests WHERE v=2 ORDER BY member,ev,id DESC) t GROUP BY ev ORDER BY max(id) DESC")).map(e => ({ ev: e.ev, n: e.n, s: e.n >= 5 ? [e.s0, e.s1, e.s2, e.s3, e.s4] : null })), rows: (await all('SELECT * FROM tvid ORDER BY id DESC LIMIT 300')).map(r => ({ ...r, s: JSON.parse(r.s), s2: r.s2 ? JSON.parse(r.s2) : null })) });
+ADMIN.tvid = async () => ({ evs: (await all("SELECT ev,count(*) n,count(member) reg,round(avg(s0))::int s0,round(avg(s1))::int s1,round(avg(s2))::int s2,round(avg(s3))::int s3,round(avg(s4))::int s4 FROM (SELECT DISTINCT ON (coalesce(member,-id),ev) * FROM tests WHERE v=2 ORDER BY coalesce(member,-id),ev,id DESC) t GROUP BY ev ORDER BY max(id) DESC")).map(e => ({ ev: e.ev, n: e.n, reg: e.reg, s: e.n >= 5 ? [e.s0, e.s1, e.s2, e.s3, e.s4] : null })), rows: (await all('SELECT * FROM tvid ORDER BY id DESC LIMIT 300')).map(r => ({ ...r, s: JSON.parse(r.s), s2: r.s2 ? JSON.parse(r.s2) : null })) });
 ADMIN.tvidsave = async b => { const p = b.pred; if (p != null && !(Number.isInteger(p) && p >= 0 && p <= 100)) throw new Bad('El porcentaje va de 0 a 100.'); await run('INSERT INTO tvid(at,name,pred,rel,grp,s,s2) VALUES(?,?,?,?,?,?,?)', now(), txt(b.name, 60, 'el nombre'), p ?? null, txt(b.rel, 60), txt(b.grp, 60), pct5(b.s), b.s2 ? pct5(b.s2) : null); return {}; };
 ADMIN.tviddel = async b => { await run('DELETE FROM tvid WHERE id=?', +b.id || 0); return {}; };
 // ---------- estrategia: semanas (w2027-01-04) y capítulos (s01). «at» evita que dos personas se pisen los cambios.
