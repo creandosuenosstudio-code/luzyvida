@@ -4,7 +4,7 @@
   root.innerHTML = '<main class="tpub"><a class="tl" href="./"><img src="img/logo.png" width="44" height="44" alt=""><span>Luz y Vida</span></a><div id="tb" class="tv"></div></main>';
   const box = $('#tb'), st = tNuevo(); let r = null, email = '', nombre = '', dentro = false;
   const ver = card => {
-    box.innerHTML = `<h1>Este es tu resultado</h1>${tResultado(tPuntos(r), null, '', '<section class="pan tw" id="reg"></section>')}`; card(); scrollTo(0, 0);
+    box.innerHTML = `<h1>Este es tu resultado</h1>${tResultado(tPuntos(r), null, '', '<section class="pan tw" id="reg"></section>', r)}`; card(); scrollTo(0, 0);
     $$('[data-sem]', box).forEach(b => { b.onclick = () => { try { localStorage.setItem('lyv-area', b.dataset.sem); } catch {} if (dentro) location.href = 'app.html'; else { toast('Regístrate y te mostramos cómo empezar.'); $('#reg').scrollIntoView({ behavior: 'smooth', block: 'start' }); } }; });
   };
   const adentro = o => { dentro = true; $('#reg').innerHTML = `<h2>${esc(o.me.name.split(' ')[0])}, ya eres parte de la comunidad</h2><p class="mute">${o.me.num ? `Eres el Portador número ${o.me.num}. ` : ''}Falta un paso: entra al grupo, donde nos encontramos todas las semanas.</p>${o.whatsapp ? `<a class="btn pri big" href="${okUrl(o.whatsapp)}" target="_blank" rel="noopener">Entrar a la comunidad de WhatsApp</a>` : ''}<p style="margin:12px 0 0;text-align:center"><a class="link" href="app.html">Ver mis regalos y la ruta de los 5 pasos</a></p>`; };
