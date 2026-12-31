@@ -38,7 +38,15 @@ const TA = [
 const TP = TA.flatMap((a, i) => a.p.map(p => ({ ...p, a: i })));
 const tPuntos = r => TA.map((_, i) => { const v = r.filter((x, k) => TP[k].a === i && x >= 0); return Math.round(v.reduce((a, b) => a + b, 0) / (v.length * 3) * 100); });
 const tProm = s => Math.round(s.reduce((a, b) => a + b, 0) / s.length);
-const tNivel = n => n < 40 ? 'Chispa' : n < 65 ? 'Lámpara' : n < 85 ? 'Antorcha' : 'Faro';
+// Niveles: [desde, nombre, veredicto, frase, color]. El color nunca va solo: siempre lo acompaña el texto.
+const TN = [[0, 'Chispa', 'Estás mal', 'Tu luz está débil. Es momento de atender esto.', '#FF7A66'], [40, 'Lámpara', 'Estás regular', 'Tienes luz, pero hay áreas que estás descuidando.', '#FFA63D'], [65, 'Antorcha', 'Estás bien', 'Vas por buen camino. Te falta ser más constante.', '#FFE45C'], [85, 'Faro', 'Estás muy bien', 'Tu luz alumbra a otros. Ayuda a alguien más a crecer.', '#5EE08A']];
+const tN = n => TN.filter(x => n >= x[0]).length - 1;
+const tVer = n => { const i = tN(n), x = TN[i]; return `<b style="color:${x[4]}">${x[2]}</b><span class="mute">Nivel ${x[1]}, ${i + 1} de 4</span>`; };
+const tEscala = n => `<div class="te" role="img" aria-label="${n} de 100. Los niveles van de Chispa, el más bajo, a Faro, el más alto."><p style="left:${Math.min(88, Math.max(12, n))}%">Tú estás aquí</p><div>${TN.map((x, i) => `<i style="flex:${(TN[i + 1]?.[0] ?? 100) - x[0]};background:${x[4]}"></i>`).join('')}<u style="left:${n}%"></u></div><ul>${TN.map((x, i) => `<li class="${i === tN(n) ? 'on' : ''}" style="flex:${(TN[i + 1]?.[0] ?? 100) - x[0]}">${x[1]}</li>`).join('')}</ul></div>`;
+// El test es anónimo: al servidor solo van los porcentajes sin dueño. El resultado de cada Portador se guarda únicamente en su dispositivo.
+const tGuardado = num => { try { const o = JSON.parse(localStorage.getItem('lyv-test')); return o && o.num === (num || 0) ? o.l : []; } catch { return []; } };
+const tGuarda = (num, s) => { try { localStorage.setItem('lyv-test', JSON.stringify({ num: num || 0, l: [{ at: Date.now(), s }, ...tGuardado(num)].slice(0, 2) })); } catch {} };
+const tOlvida = () => { try { localStorage.removeItem('lyv-test'); } catch {} };
 // Revuelve las respuestas para que nunca vayan de menos a más ni de más a menos. «No aplica» queda de última.
 function tRevuelve(o) {
   const l = o.map((x, i) => i).filter(i => o[i][1] >= 0), na = o.map((x, i) => i).filter(i => o[i][1] < 0); let s, k = 0;
@@ -54,13 +62,13 @@ function tPregunta(box, st, { fin, salir, arriba = '' }) {
   $$('[data-tr]', box).forEach(b => { b.onclick = () => { st.r[st.i] = +b.dataset.tr; if (st.i < n - 1) { st.i++; de(); } else busy(b, () => fin(st.r.map((k, i) => TP[i].o[k][1]))); }; });
   $('[data-tb]', box).onclick = () => { st.i--; de(); }; if (salir) $('[data-ts]', box).onclick = salir;
 }
-const tBarras = (s, p) => `<div class="tb">${TA.map((a, i) => { const d = p ? s[i] - p[i] : 0; return `<div><div class="row sp"><span>${a.n}</span><b>${s[i]}%${d ? ` <small>${d > 0 ? '+' : ''}${d} desde la última vez</small>` : ''}</b></div><i><u style="width:${s[i]}%"></u></i></div>`; }).join('')}</div>`;
+const tBarras = (s, p) => `<div class="tb">${TA.map((a, i) => { const d = p ? s[i] - p[i] : 0; return `<div><div class="row sp"><span>${a.n}</span><b><em style="color:${TN[tN(s[i])][4]}">${TN[tN(s[i])][2].slice(6)}</em> ${s[i]}%${d ? ` <small>${d > 0 ? '+' : ''}${d} desde la última vez</small>` : ''}</b></div><i><u style="width:${s[i]}%;background:${TN[tN(s[i])][4]}"></u></i></div>`; }).join('')}</div>`;
 function tResultado(s, prev, wa, card = '') {
   const n = tProm(s), mn = Math.min(...s), mi = s.indexOf(mn), igual = mn === Math.max(...s), w = wa ? `<a class="btn pri big" href="${okUrl(wa)}" target="_blank" rel="noopener">Entrar a la comunidad de WhatsApp</a>` : '';
-  return `<section class="pan rs"><div class="rn"><strong>${n}%</strong><b>${tNivel(n)}</b><span class="mute">cristiano integral</span></div>${tBarras(s, prev)}</section>${card}${wa ? `<section class="pan tw"><h2>No camines solo</h2><p class="mute">En la comunidad oramos juntos y te avisamos de los encuentros.</p>${w}</section>` : ''}
+  return `<section class="pan rs"><div class="rn"><strong style="color:${TN[tN(n)][4]}">${n}%</strong>${tVer(n)}</div>${tEscala(n)}<p class="tf">${TN[tN(n)][3]}</p>${tBarras(s, prev)}</section>${card}${wa ? `<section class="pan tw"><h2>No camines solo</h2><p class="mute">En la comunidad oramos juntos y te avisamos de los encuentros.</p>${w}</section>` : ''}
 <section class="cos"><blockquote>Todo lo que el hombre siembre, eso también cosechará. <cite>Gálatas 6:7</cite></blockquote><p>Muchas de las cosas que estás viviendo hoy son la cosecha de lo que sembraste.</p><ul>${[3, 4, 1, 0, 2].map(i => `<li class="${!igual && i === mi ? 'on' : ''}">${TA[i].c}</li>`).join('')}</ul><p class="gr">No es mala suerte, y no siempre es el diablo. Muchas veces eres tú.</p><p>La buena noticia es que hoy puedes empezar a sembrar diferente.</p><p><b>¿Qué has sembrado hasta hoy? ¿Y qué vas a sembrar desde hoy para que tu cosecha sea otra?</b></p><blockquote>No nos cansemos de hacer el bien, porque a su tiempo cosecharemos si no nos rendimos. <cite>Gálatas 6:9</cite></blockquote></section>
 ${s[2] < 40 ? '<p class="mute" style="margin:0">Sentirte así no es falta de fe. No lo cargues solo: habla con alguien de confianza, con tu pastor o con un profesional de la salud mental.</p>' : ''}
 <section class="pan"><h2>Escoge qué vas a sembrar esta semana</h2>${igual ? '' : `<p class="mute">Tu área más baja es la ${TA[mi].n.toLowerCase()}.</p>`}<div class="row">${TA.map((a, i) => `<button class="btn ${!igual && i === mi ? 'pri' : ''}" data-sem="${i}">${a.n}</button>`).join('')}</div></section>
 <details class="pan tj"><summary>¿De dónde salió cada pregunta?</summary>${TA.map(a => `<h3>${a.n}</h3><ol>${a.p.map(p => `<li>${esc(p.q)}<small>${esc(p.j)} <b>${p.v}</b></small></li>`).join('')}</ol>`).join('')}</details>
-<p class="mute sm" style="margin:0">Solo tú ves tu resultado. El equipo ve únicamente el promedio de todos. Es una guía para reflexionar, no mide tu fe ni tu valor.</p>`;
+<p class="mute sm" style="margin:0">Este test es anónimo: guardamos solo los porcentajes, sin tu nombre, para sacar el promedio de todos. Si eres Portador, tu resultado queda únicamente en este celular o computador. Es una guía para reflexionar, no mide tu fe ni tu valor.</p>`;
 }
